@@ -117,3 +117,20 @@ def test_a_label_word_inside_a_sentence_does_not_start_a_new_line(lab_factory, f
     _, content = compose(filename, lab)
 
     assert assessment(content) == ["Security: Infrastructure team closed 3 alerts.", "Infrastructure: nominal."]
+
+
+@pytest.mark.parametrize("shift", range(-2, 3))
+@pytest.mark.parametrize("filename", DIGESTS)
+def test_truncation_never_leaves_a_dangling_escape(lab_factory, filename, shift):
+    # Find where the assessment line starts in the raw body, then size it so the
+    # backslash-n separator after it lands on the 1947-char cut (shift 0 puts the
+    # backslash last), and sweep a few characters either side.
+    probe, _ = compose(filename, lab_factory([("ok", "Security: x")]))
+    start = probe["content"].index("Security: x")
+    filler = 1946 - start - len("Security: ") + shift
+    lab = lab_factory([("ok", "Security: " + "A" * filler)])
+    result, content = compose(filename, lab)  # http_body raises on a bad escape
+
+    assert result["content"].index("A" * 8) == start + len("Security: ")
+    assert len(result["content"]) <= 1950
+    assert content.endswith("...")
