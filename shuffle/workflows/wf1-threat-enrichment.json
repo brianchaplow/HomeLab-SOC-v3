@@ -409,7 +409,7 @@
           "id": "",
           "name": "url",
           "example": "",
-          "value": "http://10.10.30.22:9000/api/case",
+          "value": "$thehive_url/api/case",
           "multiline": false,
           "multiselect": false,
           "options": null,
@@ -432,7 +432,7 @@
           "id": "",
           "name": "headers",
           "example": "",
-          "value": "Authorization: Bearer YOUR_THEHIVE_API_KEY\nContent-Type: application/json",
+          "value": "Authorization: Bearer $thehive_api_key\nContent-Type: application/json",
           "multiline": false,
           "multiselect": false,
           "options": null,
@@ -1424,6 +1424,18 @@
       "description": "OpenCTI admin token",
       "id": "",
       "name": "opencti_api_key",
+      "value": "<REDACTED>"
+    },
+    {
+      "description": "",
+      "id": "5ff65906-8d8d-4cfc-bd44-1bb3fcf0a580",
+      "name": "thehive_url",
+      "value": "<REDACTED>"
+    },
+    {
+      "description": "",
+      "id": "d3610373-acc8-449c-bb3d-ebc66ff362c9",
+      "name": "thehive_api_key",
       "value": "<REDACTED>"
     }
   ],
