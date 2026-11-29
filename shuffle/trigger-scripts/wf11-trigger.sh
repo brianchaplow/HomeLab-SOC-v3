@@ -1,6 +1,6 @@
 #!/bin/bash
 # Trigger WF11 (Evening Digest) via Shuffle API
-# Called by system cron at 1730 EDT (local time)
+# Called by system cron at 17:30 ET (America/New_York local time)
 
 SHUFFLE_API="http://localhost:5001"
 API_KEY="YOUR_SHUFFLE_API_KEY"
