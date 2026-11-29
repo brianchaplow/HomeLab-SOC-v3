@@ -41,6 +41,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 400.001,
         "y": 0.001
@@ -166,6 +172,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 400.001,
         "y": 200.001
@@ -195,6 +207,7 @@
       "label": "evaluate_score",
       "public": true,
       "generated": false,
+      "large_image": "data:image/svg+xml;utf-8,%3Csvg%20width=%2224%22%20height=%2224%22%20viewBox=%220%200%2048%2048%22%20version=%221.1%22%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cpath%20d=%22M17.3335%2028.1667L22.3335%2023.1667L17.3335%2018.1667%20M24%2029.8333H30.6667%22%20fill=%22none%22%20stroke=%22white%22%20stroke-width=%221.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E",
       "environment": "Shuffle",
       "name": "execute_python",
       "parameters": [
@@ -203,7 +216,7 @@
           "id": "",
           "name": "code",
           "example": "",
-          "value": "import json, urllib.request, re\n\nresults = self.full_execution.get(\"results\", []) if isinstance(self.full_execution, dict) else []\nparsed = {}\nabuseipdb = {}\nfor r in results:\n    label = r.get(\"action\", {}).get(\"label\", \"\")\n    if label == \"parse_alert\":\n        try:\n            p = json.loads(r.get(\"result\", \"{}\"))\n            parsed = p.get(\"message\", p) if isinstance(p, dict) else {}\n        except:\n            parsed = {}\n    elif label == \"abuseipdb_check\":\n        try:\n            raw = r.get(\"result\", \"{}\")\n            a = json.loads(raw) if isinstance(raw, str) else raw\n            if isinstance(a, str):\n                a = json.loads(a)\n            abuseipdb = a\n        except:\n            abuseipdb = {}\n\ntry:\n    ad = abuseipdb.get(\"body\", {}).get(\"data\", abuseipdb.get(\"data\", abuseipdb))\n    score = int(ad.get(\"abuseConfidenceScore\", 0))\n    reports = int(ad.get(\"totalReports\", 0))\n    country = ad.get(\"countryCode\", \"XX\")\n    isp = ad.get(\"isp\", \"Unknown\")\n    domain = ad.get(\"domain\", \"Unknown\")\n    wl = ad.get(\"isWhitelisted\", False)\nexcept:\n    score = 0; reports = 0; country = \"XX\"; isp = \"Unknown\"; domain = \"Unknown\"; wl = False\n\n# Call ml_scorer via direct urllib (no subprocess)\nml_score = 0.0\nml_label = \"unknown\"\nml_features = {}\ntry:\n    alert_data = self.full_execution.get(\"execution_argument\", \"{}\")\n    if isinstance(alert_data, str):\n        alert_data = json.loads(alert_data)\n    req = urllib.request.Request(\"http://10.10.20.30:5002/score\",\n        data=json.dumps(alert_data).encode(),\n        headers={\"Content-Type\": \"application/json\"}, method=\"POST\")\n    resp = urllib.request.urlopen(req, timeout=10)\n    ml_result = json.loads(resp.read().decode())\n    ml_score = float(ml_result.get(\"ml_score\", 0.0))\n    ml_label = ml_result.get(\"ml_label\", \"unknown\")\n    ml_features = ml_result.get(\"features\", {})\nexcept Exception as e:\n    ml_score = 0.0\n    ml_label = \"error: \" + str(e)[:50]\n    ml_features = {}\n\nabuse_norm = score / 100.0\ncombined_score = max(abuse_norm, ml_score)\nshould_block = score >= 90 and reports >= 5 and not wl\nshould_alert = combined_score >= 0.7 or int(parsed.get(\"rule_level\", 0)) >= 10\n\n# Call Ollama for triage via direct urllib (no subprocess)\ntriage = \"\"\ntry:\n    alert_context = \"Rule: {} (level {}). Source IP: {} ({}, {}). AbuseIPDB score: {}/100 ({} reports). ML score: {:.4f} ({}).\".format(\n        parsed.get(\"rule_description\", \"Unknown\"), parsed.get(\"rule_level\", 0),\n        parsed.get(\"src_ip\", \"unknown\"), country, isp, score, reports, ml_score, ml_label)\n    prompt = \"You are a SOC analyst. In 1-2 sentences, explain why this alert matters and what action to take. Be specific and concise. No markdown. No thinking tags. Alert: \" + alert_context\n    payload = json.dumps({\"model\": \"qwen3:8b\", \"prompt\": \"/no_think \" + prompt, \"stream\": False, \"options\": {\"temperature\": 0.3, \"num_predict\": 1000}})\n    req = urllib.request.Request(\"http://10.10.20.30:11434/api/generate\",\n        data=payload.encode(), headers={\"Content-Type\": \"application/json\"}, method=\"POST\")\n    resp = urllib.request.urlopen(req, timeout=30)\n    llm_result = json.loads(resp.read().decode())\n    text = llm_result.get(\"response\", \"\").strip()\n    text = re.sub(r\"<think>.*?</think>\", \"\", text, flags=re.DOTALL).strip()\n    text = text.replace(\"\\n\", \" \").replace(\"\\r\", \"\")\n    triage = text[:200] if text else \"No response from LLM\"\nexcept Exception as e:\n    triage = \"LLM unavailable: \" + str(e)[:40]\n\n# ML Explainer \u00e2\u20ac\u201d when score is high, explain top features via Ollama\nml_explanation = \"\"\nif ml_score >= 0.7 and ml_features:\n    try:\n        sorted_feats = sorted(ml_features.items(), key=lambda x: abs(float(x[1])), reverse=True)[:7]\n        feat_desc = \", \".join(f\"{k}={v}\" for k, v in sorted_feats)\n        prompt = f\"/no_think You are a SOC analyst explaining ML threat scores. This alert scored {ml_score:.4f} ({ml_label}). The top contributing features are: {feat_desc}. In 2-3 sentences, explain in plain language what these features indicate about why this alert is suspicious. Be specific about what behavior the features represent. No markdown.\"\n        payload = json.dumps({\"model\": \"qwen3:8b\", \"prompt\": prompt, \"stream\": False,\n            \"options\": {\"num_predict\": 1000, \"temperature\": 0.3}}).encode()\n        req = urllib.request.Request(\"http://10.10.20.30:11434/api/generate\",\n            data=payload, headers={\"Content-Type\": \"application/json\"})\n        resp = urllib.request.urlopen(req, timeout=30)\n        text = json.loads(resp.read().decode()).get(\"response\", \"\")\n        text = re.sub(r\"<think>.*?</think>\", \"\", text, flags=re.DOTALL).strip()\n        text = text.replace(\"\\n\", \" \").replace(\"\\r\", \"\")\n        ml_explanation = text[:300] if text else \"LLM returned empty response\"\n    except Exception as e:\n        ml_explanation = f\"LLM unavailable: {str(e)[:40]}\"\n\nresult = {\n    \"src_ip\": parsed.get(\"src_ip\", \"none\"),\n    \"abuse_score\": score,\n    \"total_reports\": reports,\n    \"country\": country,\n    \"isp\": isp,\n    \"domain\": domain,\n    \"ml_score\": ml_score,\n    \"ml_label\": ml_label,\n    \"combined_score\": round(combined_score, 4),\n    \"should_block\": str(should_block).lower(),\n    \"should_alert\": str(should_alert).lower(),\n    \"rule_level\": parsed.get(\"rule_level\", 0),\n    \"rule_description\": parsed.get(\"rule_description\", \"Unknown\"),\n    \"rule_id\": parsed.get(\"rule_id\", \"0\"),\n    \"agent_name\": parsed.get(\"agent_name\", \"unknown\"),\n    \"timestamp\": parsed.get(\"timestamp\", \"\"),\n    \"severity\": 3 if should_block else (2 if should_alert else 1),\n    \"triage\": triage,\n    \"ml_explanation\": ml_explanation\n}\nprint(json.dumps(result))",
+          "value": "import json, urllib.request, re, ipaddress\r\n\r\nresults = self.full_execution.get(\"results\", []) if isinstance(self.full_execution, dict) else []\r\nparsed = {}\r\nabuseipdb = {}\r\nfor r in results:\r\n    label = r.get(\"action\", {}).get(\"label\", \"\")\r\n    if label == \"parse_alert\":\r\n        try:\r\n            p = json.loads(r.get(\"result\", \"{}\"))\r\n            parsed = p.get(\"message\", p) if isinstance(p, dict) else {}\r\n        except:\r\n            parsed = {}\r\n    elif label == \"abuseipdb_check\":\r\n        try:\r\n            raw = r.get(\"result\", \"{}\")\r\n            a = json.loads(raw) if isinstance(raw, str) else raw\r\n            if isinstance(a, str):\r\n                a = json.loads(a)\r\n            abuseipdb = a\r\n        except:\r\n            abuseipdb = {}\r\n\r\ntry:\r\n    ad = abuseipdb.get(\"body\", {}).get(\"data\", abuseipdb.get(\"data\", abuseipdb))\r\n    score = int(ad.get(\"abuseConfidenceScore\", 0))\r\n    reports = int(ad.get(\"totalReports\", 0))\r\n    country = ad.get(\"countryCode\", \"XX\")\r\n    isp = ad.get(\"isp\", \"Unknown\")\r\n    domain = ad.get(\"domain\", \"Unknown\")\r\n    wl = ad.get(\"isWhitelisted\", False)\r\nexcept:\r\n    score = 0; reports = 0; country = \"XX\"; isp = \"Unknown\"; domain = \"Unknown\"; wl = False\r\n\r\n# Call ml_scorer via direct urllib (no subprocess)\r\nml_score = 0.0\r\nml_label = \"unknown\"\r\nml_features = {}\r\ntry:\r\n    alert_data = self.full_execution.get(\"execution_argument\", \"{}\")\r\n    if isinstance(alert_data, str):\r\n        alert_data = json.loads(alert_data)\r\n    req = urllib.request.Request(\"http://10.10.20.30:5002/score\",\r\n        data=json.dumps(alert_data).encode(),\r\n        headers={\"Content-Type\": \"application/json\"}, method=\"POST\")\r\n    resp = urllib.request.urlopen(req, timeout=10)\r\n    ml_result = json.loads(resp.read().decode())\r\n    ml_score = float(ml_result.get(\"ml_score\", 0.0))\r\n    ml_label = ml_result.get(\"ml_label\", \"unknown\")\r\n    ml_features = ml_result.get(\"features\", {})\r\nexcept Exception as e:\r\n    ml_score = 0.0\r\n    ml_label = \"error: \" + str(e)[:50]\r\n    ml_features = {}\r\n\r\nabuse_norm = score / 100.0\r\ncombined_score = max(abuse_norm, ml_score)\r\ndef _is_blockable(_ip):\n    try:\n        _a = ipaddress.ip_address(_ip)\n    except Exception:\n        return False\n    if _a.is_private or _a.is_loopback or _a.is_link_local or _a.is_reserved or _a.is_multicast or _a.is_unspecified:\n        return False\n    if _a in ipaddress.ip_network(\"<REDACTED>/10\"):\n        return False\n    _allow = [\"<REDACTED>/32\",\"1.1.1.1\",\"1.0.0.1\",\"8.8.8.8\",\"8.8.4.4\",\"9.9.9.9\"]  # never-block: public resolvers; ADD operator egress IP / critical CIDRs here\n    for _n in _allow:\n        try:\n            if _a in ipaddress.ip_network(_n, strict=False):\n                return False\n        except Exception:\n            pass\n    return True\nshould_block = (score >= 90 and reports >= 5 and not wl) and _is_blockable(parsed.get(\"src_ip\", \"\"))\r\nshould_alert = combined_score >= 0.7 or int(parsed.get(\"rule_level\", 0)) >= 10\r\n\r\n# Call Ollama for triage via direct urllib (no subprocess)\r\ntriage = \"\"\r\ntry:\r\n    alert_context = \"Rule: {} (level {}). Source IP: {} ({}, {}). AbuseIPDB score: {}/100 ({} reports). ML score: {:.4f} ({}).\".format(\r\n        parsed.get(\"rule_description\", \"Unknown\"), parsed.get(\"rule_level\", 0),\r\n        parsed.get(\"src_ip\", \"unknown\"), country, isp, score, reports, ml_score, ml_label)\r\n    prompt = \"You are a SOC analyst. In 1-2 sentences, explain why this alert matters and what action to take. Be specific and concise. No markdown. No thinking tags. Alert: \" + alert_context\r\n    payload = json.dumps({\"model\": \"qwen3:8b\", \"prompt\": \"/no_think \" + prompt, \"stream\": False, \"think\": False, \"options\": {\"temperature\": 0.3}})\r\n    req = urllib.request.Request(\"http://10.10.20.30:11434/api/generate\",\r\n        data=payload.encode(), headers={\"Content-Type\": \"application/json\"}, method=\"POST\")\r\n    resp = urllib.request.urlopen(req, timeout=30)\r\n    llm_result = json.loads(resp.read().decode())\r\n    text = llm_result.get(\"response\", \"\").strip()\r\n    text = re.sub(r\"<think>.*?</think>\", \"\", text, flags=re.DOTALL).strip()\r\n    text = text.replace(\"\\n\", \" \").replace(\"\\r\", \"\")\r\n    triage = text[:200] if text else \"No response from LLM\"\r\nexcept Exception as e:\r\n    triage = \"LLM unavailable: \" + str(e)[:40]\r\n\r\n# ML Explainer \u00e2\u20ac\u201d when score is high, explain top features via Ollama\r\nml_explanation = \"\"\r\nif ml_score >= 0.7 and ml_features:\r\n    try:\r\n        sorted_feats = sorted(ml_features.items(), key=lambda x: abs(float(x[1])), reverse=True)[:7]\r\n        feat_desc = \", \".join(f\"{k}={v}\" for k, v in sorted_feats)\r\n        prompt = f\"/no_think You are a SOC analyst explaining ML threat scores. This alert scored {ml_score:.4f} ({ml_label}). The top contributing features are: {feat_desc}. In 2-3 sentences, explain in plain language what these features indicate about why this alert is suspicious. Be specific about what behavior the features represent. No markdown.\"\r\n        payload = json.dumps({\"model\": \"qwen3:8b\", \"prompt\": prompt, \"stream\": False, \"think\": False,\r\n            \"options\": {\"temperature\": 0.3}}).encode()\r\n        req = urllib.request.Request(\"http://10.10.20.30:11434/api/generate\",\r\n            data=payload, headers={\"Content-Type\": \"application/json\"})\r\n        resp = urllib.request.urlopen(req, timeout=30)\r\n        text = json.loads(resp.read().decode()).get(\"response\", \"\")\r\n        text = re.sub(r\"<think>.*?</think>\", \"\", text, flags=re.DOTALL).strip()\r\n        text = text.replace(\"\\n\", \" \").replace(\"\\r\", \"\")\r\n        ml_explanation = text[:300] if text else \"LLM returned empty response\"\r\n    except Exception as e:\r\n        ml_explanation = f\"LLM unavailable: {str(e)[:40]}\"\r\n\r\nresult = {\r\n    \"src_ip\": parsed.get(\"src_ip\", \"none\"),\r\n    \"abuse_score\": score,\r\n    \"total_reports\": reports,\r\n    \"country\": country,\r\n    \"isp\": isp,\r\n    \"domain\": domain,\r\n    \"ml_score\": ml_score,\r\n    \"ml_label\": ml_label,\r\n    \"combined_score\": round(combined_score, 4),\r\n    \"should_block\": str(should_block).lower(),\r\n    \"should_alert\": str(should_alert).lower(),\r\n    \"rule_level\": parsed.get(\"rule_level\", 0),\r\n    \"rule_description\": parsed.get(\"rule_description\", \"Unknown\"),\r\n    \"rule_id\": parsed.get(\"rule_id\", \"0\"),\r\n    \"agent_name\": parsed.get(\"agent_name\", \"unknown\"),\r\n    \"timestamp\": parsed.get(\"timestamp\", \"\"),\r\n    \"severity\": 3 if should_block else (2 if should_alert else 1),\r\n    \"triage\": triage,\r\n    \"ml_explanation\": ml_explanation\r\n}\r\nprint(json.dumps(result))\r\n",
           "multiline": false,
           "multiselect": false,
           "options": null,
@@ -222,6 +235,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 400.001,
         "y": 400.001
@@ -347,6 +366,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 200.001,
         "y": 600.001
@@ -472,6 +497,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 400.001,
         "y": 600.001
@@ -597,6 +628,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 600.001,
         "y": 600.001
@@ -626,6 +663,7 @@
       "label": "check_existing_case",
       "public": true,
       "generated": false,
+      "large_image": "data:image/svg+xml;utf-8,%3Csvg%20width=%2224%22%20height=%2224%22%20viewBox=%220%200%2048%2048%22%20version=%221.1%22%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cpath%20d=%22M17.3335%2028.1667L22.3335%2023.1667L17.3335%2018.1667%20M24%2029.8333H30.6667%22%20fill=%22none%22%20stroke=%22white%22%20stroke-width=%221.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E",
       "environment": "Shuffle",
       "name": "execute_python",
       "parameters": [
@@ -653,6 +691,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 400.001,
         "y": 500.001
@@ -761,7 +805,7 @@
       "source_id": "8987c78c-d5c5-4aa4-8e9e-c5485c671275",
       "label": "",
       "has_errors": false,
-      "conditions": null,
+      "conditions": [],
       "decorator": false,
       "parent_controlled": false,
       "source_parent": ""
@@ -1099,7 +1143,7 @@
       "source_parent": ""
     }
   ],
-  "visual_branches": null,
+  "visual_branches": [],
   "triggers": [
     {
       "app_name": "",
@@ -1107,7 +1151,7 @@
       "long_description": "",
       "status": "running",
       "app_version": "",
-      "errors": null,
+      "errors": [],
       "id": "6add2014-cb1b-447c-9fd0-24047fa88ce5",
       "is_valid": true,
       "isStartNode": false,
@@ -1306,9 +1350,9 @@
     "skip_notifications": false
   },
   "created": 1770828278,
-  "edited": 1773510659,
+  "edited": 1794144448,
   "last_runtime": 0,
-  "due_date": 0,
+  "due_date": 1785211200,
   "tags": [
     "soc",
     "enrichment",
@@ -1322,6 +1366,28 @@
   "start": "e7b3bc1b-c475-41ce-aaee-d9bbc6f59319",
   "owner": "",
   "sharing": "private",
+  "execution_org": {
+    "name": "default",
+    "id": "187412c7-59a0-46c9-b3bb-d2e184449bf4",
+    "users": [],
+    "role": "admin",
+    "child_orgs": null,
+    "region_url": "",
+    "is_partner": false,
+    "image": "",
+    "creator_org": "",
+    "branding": {
+      "enable_chat": false,
+      "home_url": "",
+      "theme": "",
+      "documentation_link": "",
+      "global_user": false,
+      "support_email": "",
+      "logout_url": "",
+      "brand_color": "",
+      "brand_name": ""
+    }
+  },
   "org_id": "187412c7-59a0-46c9-b3bb-d2e184449bf4",
   "workflow_variables": [
     {
@@ -1346,6 +1412,18 @@
       "description": "Discord webhook URL",
       "id": "850ba955-3dcf-46b1-8c7b-87344f84022b",
       "name": "discord_webhook",
+      "value": "<REDACTED>"
+    },
+    {
+      "description": "OpenCTI GraphQL API",
+      "id": "",
+      "name": "opencti_url",
+      "value": "<REDACTED>"
+    },
+    {
+      "description": "OpenCTI admin token",
+      "id": "",
+      "name": "opencti_api_key",
       "value": "<REDACTED>"
     }
   ],
@@ -1440,12 +1518,12 @@
   "published_id": "",
   "revision_id": "",
   "usecase_ids": [],
-  "input_questions": null,
+  "input_questions": [],
   "form_control": {
     "input_markdown": "",
-    "output_yields": null,
-    "cleanup_actions": null,
-    "form_width": 0
+    "output_yields": [],
+    "cleanup_actions": [],
+    "form_width": 500
   },
   "blogpost": "",
   "video": "",
@@ -1458,13 +1536,13 @@
   "validated": false,
   "validation": {
     "valid": true,
-    "changed_at": 1773696942000,
-    "last_valid": 1773696942000,
+    "changed_at": 1794143891000,
+    "last_valid": 1794143891000,
     "validation_ran": true,
     "notifications_created": 0,
     "environment": "Shuffle",
     "workflow_id": "",
-    "execution_id": "2c0e43e0-0497-42de-8763-4edf07c909d5",
+    "execution_id": "b64e805c-bbc3-40ce-8a7c-ec926beefdec",
     "node_id": "",
     "total_problems": 0,
     "errors": [],

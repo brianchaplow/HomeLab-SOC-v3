@@ -41,6 +41,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 100.001,
         "y": 200.001
@@ -97,6 +103,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 400.001,
         "y": 100.001
@@ -153,6 +165,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 400.001,
         "y": 300.001
@@ -190,7 +208,7 @@
           "id": "",
           "name": "code",
           "example": "",
-          "value": "import json, urllib.request, re\n\ndef sanitize(s):\n    \"\"\"Strip chars that break Shuffle $variable JSON substitution.\"\"\"\n    s = re.sub(r\"<think>.*?</think>\", \"\", s, flags=re.DOTALL)\n    s = s.replace(chr(92), \"\").replace('\"', \"'\").replace(chr(13), \"\").replace(chr(9), \" \")\n    s = \"\".join(c for c in s if ord(c) >= 32)\n    return s.strip()\nresults = self.full_execution.get(\"results\", []) if isinstance(self.full_execution, dict) else []\ncaldera_data = {}\nwazuh_data = {}\nfor r in results:\n    label = r.get(\"action\", {}).get(\"label\", \"\")\n    if label == \"query_caldera\":\n        try:\n            p = json.loads(r.get(\"result\", \"{}\"))\n            caldera_data = p.get(\"message\", p) if isinstance(p, dict) else {}\n        except:\n            caldera_data = {}\n    elif label == \"query_wazuh_detections\":\n        try:\n            p = json.loads(r.get(\"result\", \"{}\"))\n            wazuh_data = p.get(\"message\", p) if isinstance(p, dict) else {}\n        except:\n            wazuh_data = {}\n\nexecuted = {t[\"id\"]: t[\"name\"] for t in caldera_data.get(\"techniques\", [])}\ndetected_ids = {t[\"id\"] for t in wazuh_data.get(\"detected_techniques\", [])}\ndetected_counts = {t[\"id\"]: t[\"count\"] for t in wazuh_data.get(\"detected_techniques\", [])}\n\ngaps = []\ndetected = []\nfor tid, tname in sorted(executed.items()):\n    if tid in detected_ids:\n        detected.append({\"id\": tid, \"name\": tname, \"alerts\": detected_counts.get(tid, 0)})\n    else:\n        gaps.append({\"id\": tid, \"name\": tname})\n\nop_name = caldera_data.get(\"operation\", \"Unknown\")\ntotal_links = caldera_data.get(\"total_links\", 0)\n\n# Ask Ollama for detection recommendations per gap\nrecommendations = []\nif gaps:\n    try:\n        gap_list = \"; \".join(f\"{g['id']} {g['name']}\" for g in gaps[:15])\n        prompt = f\"/no_think You are a detection engineer. For each MITRE ATT&CK technique listed below that was NOT detected by the SIEM during a red team operation, provide exactly one sentence of detection recommendation. Format each as 'TECHNIQUE_ID: recommendation'. Be specific about data sources, log types, or Wazuh rules needed. Techniques: {gap_list}\"\n        payload = json.dumps({\"model\": \"qwen3:8b\", \"prompt\": prompt, \"stream\": False,\n            \"options\": {\"num_predict\": 1000, \"temperature\": 0.3}}).encode()\n        req = urllib.request.Request(\"$ollama_url/api/generate\",\n            data=payload, headers={\"Content-Type\": \"application/json\"})\n        resp = urllib.request.urlopen(req, timeout=60)\n        text = json.loads(resp.read().decode()).get(\"response\", \"\")\n        text = re.sub(r\"<think>.*?</think>\", \"\", text, flags=re.DOTALL).strip()\n        if text:\n            recommendations = text.replace(\"\\r\", \"\").split(\"\\n\")\n            recommendations = [sanitize(r) for r in recommendations if r.strip()]\n        else:\n            recommendations = [\"LLM returned empty response\"]\n    except Exception as e:\n        recommendations = [f\"LLM unavailable: {str(e)[:60]}\"]\n\n# Build report\ncoverage_pct = round(len(detected) / len(executed) * 100, 1) if executed else 0\nreport_lines = [\n    f\"Detection Gap Analysis: {op_name}\",\n    f\"Executed: {len(executed)} techniques ({total_links} links) | Detected: {len(detected)} | Gaps: {len(gaps)} | Coverage: {coverage_pct}%\",\n    \"\",\n    \"DETECTED:\"\n]\nfor d in detected[:10]:\n    report_lines.append(f\"  [OK] {d['id']} {d['name']} ({d['alerts']} alerts)\")\nreport_lines.append(\"\")\nreport_lines.append(\"GAPS (not detected):\")\nfor g in gaps:\n    report_lines.append(f\"  [MISS] {g['id']} {g['name']}\")\nif recommendations:\n    report_lines.append(\"\")\n    report_lines.append(\"RECOMMENDATIONS:\")\n    for rec in recommendations[:15]:\n        report_lines.append(f\"  {rec}\")\n\nreport = \"\\\\n\".join(report_lines)\n# Discord summary (truncated)\ndiscord_summary = f\"**Detection Gap Analysis: {op_name}**\\\\nCoverage: {coverage_pct}% ({len(detected)}/{len(executed)} techniques detected)\\\\nGaps: {len(gaps)} techniques undetected\"\nif gaps[:3]:\n    discord_summary += \"\\\\nTop gaps: \" + \", \".join(f\"{g['id']}\" for g in gaps[:5])\n\nthehive_desc = sanitize(report)\n\nprint(json.dumps({\n    \"report\": report,\n    \"discord_summary\": sanitize(discord_summary)[:1900],\n    \"thehive_title\": sanitize(f\"Detection Gap Analysis: {op_name} ({coverage_pct}% coverage)\"),\n    \"thehive_description\": thehive_desc[:3000],\n    \"coverage_pct\": coverage_pct,\n    \"gap_count\": len(gaps),\n    \"detected_count\": len(detected)\n}))",
+          "value": "import json, urllib.request, re\n\ndef sanitize(s):\n    \"\"\"Strip chars that break Shuffle $variable JSON substitution.\"\"\"\n    s = re.sub(r\"<think>.*?</think>\", \"\", s, flags=re.DOTALL)\n    s = s.replace(chr(92), \"\").replace('\"', \"'\").replace(chr(13), \"\").replace(chr(9), \" \")\n    s = \"\".join(c for c in s if ord(c) >= 32)\n    return s.strip()\nresults = self.full_execution.get(\"results\", []) if isinstance(self.full_execution, dict) else []\ncaldera_data = {}\nwazuh_data = {}\nfor r in results:\n    label = r.get(\"action\", {}).get(\"label\", \"\")\n    if label == \"query_caldera\":\n        try:\n            p = json.loads(r.get(\"result\", \"{}\"))\n            caldera_data = p.get(\"message\", p) if isinstance(p, dict) else {}\n        except:\n            caldera_data = {}\n    elif label == \"query_wazuh_detections\":\n        try:\n            p = json.loads(r.get(\"result\", \"{}\"))\n            wazuh_data = p.get(\"message\", p) if isinstance(p, dict) else {}\n        except:\n            wazuh_data = {}\n\nexecuted = {t[\"id\"]: t[\"name\"] for t in caldera_data.get(\"techniques\", [])}\ndetected_ids = {t[\"id\"] for t in wazuh_data.get(\"detected_techniques\", [])}\ndetected_counts = {t[\"id\"]: t[\"count\"] for t in wazuh_data.get(\"detected_techniques\", [])}\n\ngaps = []\ndetected = []\nfor tid, tname in sorted(executed.items()):\n    if tid in detected_ids:\n        detected.append({\"id\": tid, \"name\": tname, \"alerts\": detected_counts.get(tid, 0)})\n    else:\n        gaps.append({\"id\": tid, \"name\": tname})\n\nop_name = caldera_data.get(\"operation\", \"Unknown\")\ntotal_links = caldera_data.get(\"total_links\", 0)\n\n# Ask Ollama for detection recommendations per gap\nrecommendations = []\nif gaps:\n    try:\n        gap_list = \"; \".join(f\"{g['id']} {g['name']}\" for g in gaps[:15])\n        prompt = f\"/no_think You are a detection engineer. For each MITRE ATT&CK technique listed below that was NOT detected by the SIEM during a red team operation, provide exactly one sentence of detection recommendation. Format each as 'TECHNIQUE_ID: recommendation'. Be specific about data sources, log types, or Wazuh rules needed. Techniques: {gap_list}\"\n        payload = json.dumps({\"model\": \"qwen3:8b\", \"prompt\": prompt, \"stream\": False, \"think\": False,\n            \"options\": {\"temperature\": 0.3}}).encode()\n        req = urllib.request.Request(\"$ollama_url/api/generate\",\n            data=payload, headers={\"Content-Type\": \"application/json\"})\n        resp = urllib.request.urlopen(req, timeout=60)\n        text = json.loads(resp.read().decode()).get(\"response\", \"\")\n        text = re.sub(r\"<think>.*?</think>\", \"\", text, flags=re.DOTALL).strip()\n        if text:\n            recommendations = text.replace(\"\\r\", \"\").split(\"\\n\")\n            recommendations = [sanitize(r) for r in recommendations if r.strip()]\n        else:\n            recommendations = [\"LLM returned empty response\"]\n    except Exception as e:\n        recommendations = [f\"LLM unavailable: {str(e)[:60]}\"]\n\n# Build report\ncoverage_pct = round(len(detected) / len(executed) * 100, 1) if executed else 0\nreport_lines = [\n    f\"Detection Gap Analysis: {op_name}\",\n    f\"Executed: {len(executed)} techniques ({total_links} links) | Detected: {len(detected)} | Gaps: {len(gaps)} | Coverage: {coverage_pct}%\",\n    \"\",\n    \"DETECTED:\"\n]\nfor d in detected[:10]:\n    report_lines.append(f\"  [OK] {d['id']} {d['name']} ({d['alerts']} alerts)\")\nreport_lines.append(\"\")\nreport_lines.append(\"GAPS (not detected):\")\nfor g in gaps:\n    report_lines.append(f\"  [MISS] {g['id']} {g['name']}\")\nif recommendations:\n    report_lines.append(\"\")\n    report_lines.append(\"RECOMMENDATIONS:\")\n    for rec in recommendations[:15]:\n        report_lines.append(f\"  {rec}\")\n\nreport = \"\\\\n\".join(report_lines)\n# Discord summary (truncated)\ndiscord_summary = f\"**Detection Gap Analysis: {op_name}**\\\\nCoverage: {coverage_pct}% ({len(detected)}/{len(executed)} techniques detected)\\\\nGaps: {len(gaps)} techniques undetected\"\nif gaps[:3]:\n    discord_summary += \"\\\\nTop gaps: \" + \", \".join(f\"{g['id']}\" for g in gaps[:5])\n\nthehive_desc = sanitize(report)\n\nprint(json.dumps({\n    \"report\": report,\n    \"discord_summary\": sanitize(discord_summary)[:1900],\n    \"thehive_title\": sanitize(f\"Detection Gap Analysis: {op_name} ({coverage_pct}% coverage)\"),\n    \"thehive_description\": thehive_desc[:3000],\n    \"coverage_pct\": coverage_pct,\n    \"gap_count\": len(gaps),\n    \"detected_count\": len(detected)\n}))",
           "multiline": false,
           "multiselect": false,
           "options": null,
@@ -209,6 +227,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 700.001,
         "y": 200.001
@@ -334,6 +358,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 1000.001,
         "y": 100.001
@@ -459,6 +489,12 @@
           "hidden": false
         }
       ],
+      "execution_variable": {
+        "description": "",
+        "id": "",
+        "name": "",
+        "value": ""
+      },
       "position": {
         "x": 1000.001,
         "y": 300.001
@@ -752,7 +788,7 @@
     "skip_notifications": false
   },
   "created": 1770946455,
-  "edited": 1771678724,
+  "edited": 1791316716,
   "last_runtime": 0,
   "due_date": 0,
   "id": "8034ea9b-bd8a-4958-ac23-46b16dceccc3",
@@ -762,6 +798,28 @@
   "start": "5a435bbd-d805-4efd-ae6a-83f933a88885",
   "owner": "d4fac237-9bd7-4977-9b82-1c223a54b81f",
   "sharing": "private",
+  "execution_org": {
+    "name": "default",
+    "id": "187412c7-59a0-46c9-b3bb-d2e184449bf4",
+    "users": [],
+    "role": "admin",
+    "child_orgs": null,
+    "region_url": "",
+    "is_partner": false,
+    "image": "",
+    "creator_org": "",
+    "branding": {
+      "enable_chat": false,
+      "home_url": "",
+      "theme": "",
+      "documentation_link": "",
+      "global_user": false,
+      "support_email": "",
+      "logout_url": "",
+      "brand_color": "",
+      "brand_name": ""
+    }
+  },
   "org_id": "187412c7-59a0-46c9-b3bb-d2e184449bf4",
   "workflow_variables": [
     {
