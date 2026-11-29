@@ -1,6 +1,6 @@
 #!/bin/bash
 # Trigger WF2 (Watch Turnover Digest) via Shuffle API
-# Called by system cron at 10:45 and 22:45 UTC (05:45/17:45 EST)
+# Called by system cron at 06:00 and 18:00 ET (America/New_York local time)
 
 SHUFFLE_API="http://localhost:5001"
 API_KEY="YOUR_SHUFFLE_API_KEY"
