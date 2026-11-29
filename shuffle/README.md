@@ -61,7 +61,7 @@ All credentials and service URLs are centralized as **workflow variables** (`$va
 
 Six workflows (WF1, WF2, WF5, WF6, WF7, WF8) use Ollama with the `qwen3:8b` model for natural language analysis. Key implementation details:
 
-- Prompts are prefixed with `/no_think` to suppress qwen3's internal reasoning tokens
+- Requests send `"think": false` to switch off qwen3's internal reasoning. Ollama 0.35 ignores the `/no_think` prompt prefix, which the prompts still carry
 - `num_predict` is set to 1000+ to prevent thinking tokens from exhausting the budget
 - `<think>` tags are stripped from responses with regex post-processing
 - LLM output is sanitized (double quotes replaced, newlines escaped) before Discord delivery
