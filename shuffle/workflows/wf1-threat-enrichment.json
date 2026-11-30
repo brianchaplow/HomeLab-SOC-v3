@@ -979,7 +979,7 @@
     {
       "destination_id": "1dbf6d57-cc41-483a-b710-bd6d8c9c3cd8",
       "id": "f90d5fb0-50cf-4a42-a458-c85d6e4bf847",
-      "source_id": "58d2146f-352a-4ffe-a635-f3bcaf53e136",
+      "source_id": "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a",
       "label": "",
       "has_errors": false,
       "conditions": [
@@ -989,7 +989,7 @@
             "id": "",
             "name": "",
             "example": "",
-            "value": "$evaluate_score.message.should_alert",
+            "value": "$check_existing_case.message.action",
             "multiline": false,
             "multiselect": false,
             "options": null,
@@ -1035,7 +1035,7 @@
             "id": "",
             "name": "",
             "example": "",
-            "value": "true",
+            "value": "create_new",
             "multiline": false,
             "multiselect": false,
             "options": null,

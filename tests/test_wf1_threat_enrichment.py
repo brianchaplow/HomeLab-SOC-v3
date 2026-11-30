@@ -13,6 +13,10 @@ was always false and nothing after parse_alert ever ran.
 TheHive 4 ignores the "_string" query the existing-case lookup sent and answers
 with unrelated old cases. No alert ever found its open case, so each one opened
 a new case. The lookup now asks for the open cases and matches the address itself.
+
+discord_alert hung off evaluate_score, so a repeat alert posted to Discord again
+even when the lookup had joined it to its open case. It now hangs off
+check_existing_case, on the same condition as thehive_case.
 """
 import json
 import re
@@ -263,3 +267,77 @@ def test_wf1_lookup_joins_its_own_case_not_a_newer_one_that_names_it(thehive):
 
     assert lookup(lab, src_ip="192.0.2.9")["case_number"] == "40"
     assert lookup(lab, src_ip="203.0.113.50")["case_number"] == "41"
+
+
+# --- which nodes run ---
+
+def nodes_that_run(messages):
+    """The nodes Shuffle runs, given each node's message.
+
+    Every WF1 node has one parent. It runs when the parent ran and every condition on the
+    branch into it holds.
+    """
+    wf = load_workflow(WF1)
+    label = {a["id"]: a["label"] for a in wf["actions"]}
+
+    def holds(condition):
+        node, key = re.fullmatch(r"\$(\w+)\.message\.(\w+)", condition["source"]["value"]).groups()
+        assert condition["condition"]["value"] == "equals"
+        return str(messages.get(node, {}).get(key)) == condition["destination"]["value"]
+
+    ran, grew = {label[wf["start"]]}, True
+    while grew:
+        grew = False
+        for branch in wf["branches"]:
+            parent, child = label[branch["source_id"]], label[branch["destination_id"]]
+            if parent in ran and child not in ran and all(holds(c) for c in branch["conditions"]):
+                ran.add(child)
+                grew = True
+    return ran
+
+
+ENRICHED = {"parse_alert", "abuseipdb_check", "evaluate_score"}
+QUALIFIES = {"parse_alert": {"should_enrich": "true"}, "evaluate_score": {"should_alert": "true", "should_block": "false"}}
+JOINED = {"action": "updated_existing", "case_id": "~40", "case_number": "40"}
+
+
+def test_wf1_every_branch_condition_reads_its_own_parent():
+    wf = load_workflow(WF1)
+    label = {a["id"]: a["label"] for a in wf["actions"]}
+
+    for branch in wf["branches"]:
+        for condition in branch["conditions"]:
+            assert condition["source"]["value"].startswith("$" + label[branch["source_id"]] + ".message.")
+
+
+def test_wf1_first_alert_opens_a_case_and_posts_to_discord():
+    ran = nodes_that_run({**QUALIFIES, "check_existing_case": NEW_CASE})
+
+    assert ran == ENRICHED | {"check_existing_case", "thehive_case", "discord_alert"}
+
+
+def test_wf1_repeat_alert_joins_its_case_without_another_discord_post():
+    ran = nodes_that_run({**QUALIFIES, "check_existing_case": JOINED})
+
+    assert ran == ENRICHED | {"check_existing_case"}
+
+
+def test_wf1_repeat_alert_can_still_block():
+    blocks = {"parse_alert": {"should_enrich": "true"}, "evaluate_score": {"should_alert": "true", "should_block": "true"}}
+    ran = nodes_that_run({**blocks, "check_existing_case": JOINED})
+
+    assert ran == ENRICHED | {"check_existing_case", "cloudflare_block"}
+
+
+def test_wf1_alert_that_does_not_qualify_reaches_neither_thehive_nor_discord():
+    quiet = {"parse_alert": {"should_enrich": "true"}, "evaluate_score": {"should_alert": "false", "should_block": "false"}}
+
+    assert nodes_that_run(quiet) == ENRICHED
+
+
+def test_wf1_alert_still_posts_when_thehive_cannot_be_reached():
+    nowhere = {"thehive_url": "http://127.0.0.1:9", "thehive_api_key": "not-a-real-value"}
+    result, _ = run_node(WF1, "check_existing_case", nowhere, [upstream("evaluate_score", SCORED)])
+    assert result["action"] == "create_new" and result["error"]
+
+    assert {"thehive_case", "discord_alert"} <= nodes_that_run({**QUALIFIES, "check_existing_case": result})
