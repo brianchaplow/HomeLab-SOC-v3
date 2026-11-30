@@ -9,6 +9,10 @@ Wazuh's Shuffle integration does not post the alert itself. It posts an envelope
 (title, text, severity...) with the alert under all_fields. parse_alert read the
 top level, so every alert looked like level 0 with no source IP, should_enrich
 was always false and nothing after parse_alert ever ran.
+
+TheHive 4 ignores the "_string" query the existing-case lookup sent and answers
+with unrelated old cases. No alert ever found its open case, so each one opened
+a new case. The lookup now asks for the open cases and matches the address itself.
 """
 import json
 import re
@@ -138,3 +142,124 @@ def test_wf1_enveloped_alert_runs_the_whole_enrichment_path(lab_factory):
     case = http_body(WF1, "thehive_case", {"evaluate_score": result})
     assert TRIAGE in alert["content"] and "**Agent:** gcp-vm" in alert["content"]
     assert case["title"] == "[Auto] sshd: brute force trying to get access to the system from 9.9.9.9"
+
+
+# --- the existing-case lookup against TheHive 4 ---
+
+class TheHive4Lab(MockLab):
+    """A stand-in for TheHive 4.1's /api/case/_search, as it was seen to behave.
+
+    A status filter, a range and a sort are honoured. A "_string" query is not: TheHive 4
+    ignores it and answers with the oldest cases, whatever they are. Tasks posted to a
+    case are kept in `tasks`.
+    """
+
+    def __init__(self, cases):
+        self.cases = list(cases)  # oldest first, the order they were created in
+        self.tasks = []
+        super().__init__()
+
+    def search_reply(self, path, body):
+        task = re.search(r"/api/case/([^/]+)/task$", path)
+        if task:
+            self.tasks.append((task.group(1), json.loads(body)))
+            return {"id": "~task"}
+        if "/api/case/_search" not in path:
+            return super().search_reply(path, body)
+        query = json.loads(body)["query"]
+        asked = dict(pair.split("=", 1) for pair in path.split("?", 1)[1].split("&"))
+        first, last = (int(n) for n in asked["range"].split("-"))
+        found = list(self.cases)
+        if "_string" not in query:
+            if query.get("_field") == "status":
+                found = [c for c in found if c["status"] == query["_value"]]
+            if asked.get("sort") == "-createdAt":
+                found.sort(key=lambda c: -c["createdAt"])
+        return found[first:last]
+
+
+@pytest.fixture
+def thehive():
+    labs = []
+
+    def make(cases):
+        labs.append(TheHive4Lab(cases))
+        return labs[-1]
+
+    yield make
+    for lab in labs:
+        lab.close()
+
+
+def case(number, title, status="Open"):
+    return {"id": f"~{number}", "_id": f"~{number}", "caseId": number, "status": status, "title": title,
+            "createdAt": 1795000000000 + number}
+
+
+# A dozen old closed cases: what TheHive 4 hands back for a query it does not understand.
+CLOSED = [case(n, f"[Auto] port scan from 198.51.100.{n}", "Resolved") for n in range(1, 13)]
+SCORED = {"src_ip": "203.0.113.50", "rule_description": "sshd brute force", "agent_name": "smokehouse",
+          "timestamp": "2026-11-29T12:00:00Z"}
+NEW_CASE = {"action": "create_new", "case_id": "none"}
+# The lab's own address is the destination in one rule's description and the source of another rule's alerts.
+INBOUND = "[Auto] threat-intel IP at perimeter (inbound src 203.0.113.50 -> 192.0.2.9) from 203.0.113.50"
+OUTBOUND = "[Auto] outbound connection to threat-intel IP (192.0.2.9 -> 198.51.100.200) from 192.0.2.9"
+
+
+def lookup(lab, **changed):
+    scored = {**SCORED, **changed}
+    result, _ = run_node(WF1, "check_existing_case", defined_variables(lab), [upstream("evaluate_score", scored)])
+    return result
+
+
+def test_wf1_repeat_alert_joins_its_open_case_on_thehive_4(thehive):
+    lab = thehive(CLOSED + [case(40, "[Auto] sshd brute force from 203.0.113.50")])
+
+    assert lookup(lab) == {"action": "updated_existing", "case_id": "~40", "case_number": "40"}
+    assert lab.tasks == [("~40", {"title": "Additional alert: sshd brute force on smokehouse at 2026-11-29T12:00:00Z",
+                                  "status": "Waiting", "flag": False})]
+
+
+def test_wf1_first_alert_from_an_address_opens_a_case(thehive):
+    lab = thehive(CLOSED + [case(40, "[Auto] sshd brute force from 198.51.100.77")])
+
+    assert lookup(lab) == NEW_CASE
+    assert lab.tasks == []
+
+
+def test_wf1_lookup_joins_the_newest_of_several_open_cases(thehive):
+    lab = thehive([case(40, "[Auto] sshd brute force from 203.0.113.50"), case(41, "[Auto] port scan from 203.0.113.50"),
+                   case(42, "[Auto] port scan from 198.51.100.7")])
+
+    assert lookup(lab)["case_number"] == "41"
+
+
+def test_wf1_lookup_finds_an_open_case_behind_many_newer_cases(thehive):
+    other_open = [case(n, f"[Auto] port scan from 198.51.100.{n}") for n in range(41, 71)]
+    newer_closed = [case(n, f"[Auto] port scan from 192.0.2.{n - 70}", "Resolved") for n in range(71, 321)]
+    lab = thehive(CLOSED + [case(40, "[Auto] sshd brute force from 203.0.113.50")] + other_open + newer_closed)
+
+    assert lookup(lab)["case_number"] == "40"
+
+
+def test_wf1_lookup_leaves_a_closed_case_closed(thehive):
+    lab = thehive([case(40, "[Auto] sshd brute force from 203.0.113.50", "Resolved")])
+
+    assert lookup(lab) == NEW_CASE
+    assert lab.tasks == []
+
+
+@pytest.mark.parametrize("src_ip", ["203.0.113.5", "3.0.113.50", "192.0.2.9"],
+                         ids=["start of the case's address", "end of the case's address", "only named in the description"])
+def test_wf1_lookup_does_not_join_another_address_s_case(thehive, src_ip):
+    lab = thehive([case(40, INBOUND)])
+
+    assert lookup(lab, src_ip=src_ip) == NEW_CASE
+    assert lab.tasks == []
+
+
+def test_wf1_lookup_joins_its_own_case_not_a_newer_one_that_names_it(thehive):
+    lab = thehive([case(40, OUTBOUND), case(41, INBOUND)])
+
+    assert lookup(lab, src_ip="192.0.2.9")["case_number"] == "40"
+    assert lookup(lab, src_ip="203.0.113.50")["case_number"] == "41"
