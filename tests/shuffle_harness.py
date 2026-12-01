@@ -109,8 +109,9 @@ def run_node(filename, label, variables, results=(), execution_argument="", reti
     for old, new in retime:
         code, n = re.subn(old, new, code, flags=re.M)
         assert n == 1, old
-    names = "|".join(sorted(map(re.escape, variables), key=len, reverse=True))
-    code = re.sub(r"\$(%s)\b" % names, lambda m: variables[m.group(1)], code)
+    if variables:  # with none given, every $name stays in the code, the way Shuffle leaves an undefined one
+        names = "|".join(sorted(map(re.escape, variables), key=len, reverse=True))
+        code = re.sub(r"\$(%s)\b" % names, lambda m: variables[m.group(1)], code)
 
     class FakeSelf:
         full_execution = {"execution_argument": execution_argument, "results": list(results)}

@@ -17,6 +17,11 @@ a new case. The lookup now asks for the open cases and matches the address itsel
 discord_alert hung off evaluate_score, so a repeat alert posted to Discord again
 even when the lookup had joined it to its open case. It now hangs off
 check_existing_case, on the same condition as thehive_case.
+
+An alert about an outbound connection has one of the lab's own public addresses
+as its source. WF1 worked on the source, so it looked up the lab's own address
+and filed every such alert under it: one case, whatever the destination. For
+those alerts WF1 now works on the destination.
 """
 import json
 import re
@@ -119,7 +124,7 @@ def test_wf1_parse_alert_finds_the_alert_in_either_shape(posted):
     assert result == {
         "src_ip": "9.9.9.9", "is_external": "true", "rule_level": 10, "rule_id": "5712",
         "rule_description": "sshd: brute force trying to get access to the system",
-        "agent_name": "gcp-vm", "timestamp": "2026-11-29T14:00:04.123+0000", "should_enrich": "true",
+        "agent_name": "gcp-vm", "timestamp": "2026-11-29T14:00:04.123+0000", "should_enrich": "true", "direction": "inbound",
     }
 
 
@@ -341,3 +346,120 @@ def test_wf1_alert_still_posts_when_thehive_cannot_be_reached():
     assert result["action"] == "create_new" and result["error"]
 
     assert {"thehive_case", "discord_alert"} <= nodes_that_run({**QUALIFIES, "check_existing_case": result})
+
+
+# --- outbound alerts ---
+
+OWN_IP = "198.51.100.7"  # stands in for the lab's own public address
+OWN = {"own_public_ips": OWN_IP}
+OUT_RULE = f"Outbound connection to threat-intel IP - possible C2 ({OWN_IP} -> 203.0.113.9)"
+# The lab's firewall logs a connection going out with the lab's own public address as its source.
+OUT_ALERT = {"timestamp": "2026-12-01T10:00:02.000+0000",
+            "rule": {"level": 12, "id": "100203", "description": OUT_RULE, "groups": ["threat_intel", "firewall_ti"]},
+            "agent": {"id": "001", "name": "brisket"},
+            "data": {"action": "pass", "protocol": "tcp", "srcip": OWN_IP, "srcport": "40000", "dstip": "203.0.113.9", "dstport": "80"},
+            "location": "/var/log/opnsense-filterlog.log"}
+WORST = {**ABUSEIPDB, "abuseConfidenceScore": 100, "totalReports": 50}  # enough to block an inbound source
+
+
+def parse(alert, variables=OWN):
+    result, _ = run_node(WF1, "parse_alert", variables, execution_argument=json.dumps(alert))
+    return result
+
+
+def evaluate(lab, parsed, alert, abuse=ABUSEIPDB, also=()):
+    hosts = [(r'"http://[\d.]+:5002/score"', f'"{lab.url}/score"'),
+             (r'"http://[\d.]+:11434/api/generate",(\s+data=payload\.encode\(\))', rf'"{lab.url}/api/generate",\1'),
+             (r'"http://[\d.]+:11434/api/generate",(\s+data=payload, headers)', rf'"{lab.url}/api/generate",\1')]
+    abuseipdb = {"action": {"label": "abuseipdb_check"}, "result": json.dumps({"success": True, "status": 200, "body": {"data": abuse}})}
+    result, _ = run_node(WF1, "evaluate_score", {}, [upstream("parse_alert", parsed), abuseipdb],
+                         execution_argument=json.dumps(alert), retime=hosts + list(also))
+    return result
+
+
+@pytest.mark.parametrize("destination", ["203.0.113.9", "9.9.9.9"], ids=["documentation range, as a synthetic test alert", "globally routable"])
+def test_wf1_outbound_alert_is_worked_on_its_destination(destination):
+    result = parse({**OUT_ALERT, "data": {**OUT_ALERT["data"], "dstip": destination}})
+
+    assert (result["src_ip"], result["direction"]) == (destination, "outbound")
+    assert (result["is_external"], result["should_enrich"]) == ("true", "true")
+
+
+STAYS = {"destination inside the lab": {"srcip": OWN_IP, "dstip": "192.168.1.20"},
+         "destination is the lab's own too": {"srcip": OWN_IP, "dstip": "198.51.100.3"},
+         "multicast destination": {"srcip": OWN_IP, "dstip": "224.0.1.1"},
+         "destination is not an address": {"srcip": OWN_IP, "dstip": "gateway"},
+         "no destination": {"srcip": OWN_IP}}
+
+
+@pytest.mark.parametrize("data", STAYS.values(), ids=STAYS.keys())
+def test_wf1_alert_from_the_lab_stays_on_its_source_without_a_remote_destination(data):
+    result = parse({**OUT_ALERT, "data": data}, {"own_public_ips": "192.0.2.200, 198.51.100.0/29"})
+
+    assert (result["src_ip"], result["direction"]) == (OWN_IP, "inbound")
+
+
+@pytest.mark.parametrize("destination", [OWN_IP, "203.0.113.9"], ids=["to the lab", "to somewhere else"])
+def test_wf1_alert_from_outside_is_still_worked_on_its_source(destination):
+    result = parse({**OUT_ALERT, "data": {"srcip": "9.9.9.9", "dstip": destination}})
+
+    assert (result["src_ip"], result["direction"], result["should_enrich"]) == ("9.9.9.9", "inbound", "true")
+
+
+@pytest.mark.parametrize("variables", [{}, {"own_public_ips": ""}], ids=["variable not defined", "variable empty"])
+def test_wf1_without_own_addresses_every_alert_is_worked_on_its_source(variables):
+    result = parse(OUT_ALERT, variables)
+
+    assert (result["src_ip"], result["direction"]) == (OWN_IP, "inbound")
+
+
+def test_wf1_outbound_alert_is_reported_as_a_destination(lab_factory):
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
+    parsed = parse(OUT_ALERT)
+    result = evaluate(lab, parsed, OUT_ALERT, WORST)
+
+    assert (result["src_ip"], result["direction"], result["ip_label"], result["ip_relation"]) == ("203.0.113.9", "outbound", "Destination:", "to")
+    assert (result["should_alert"], result["should_block"], result["severity"]) == ("true", "false", 2)
+    assert "Destination IP: 203.0.113.9 (" in lab.requests[0]["prompt"] and "Source IP" not in lab.requests[0]["prompt"]
+    opened = http_body(WF1, "thehive_case", {"evaluate_score": result})
+    assert opened["title"] == f"[Auto] {OUT_RULE} to 203.0.113.9"
+    assert opened["description"].startswith("Destination: 203.0.113.9\n")
+    ran = nodes_that_run({"parse_alert": parsed, "evaluate_score": result, "check_existing_case": NEW_CASE})
+    assert ran == ENRICHED | {"check_existing_case", "thehive_case", "discord_alert"}
+
+
+def test_wf1_outbound_alert_does_not_block_an_address_an_inbound_alert_would(lab_factory):
+    lab = lab_factory(search={"/score": SCORE})
+    # The export hides one network of evaluate_score's never-block check. Any valid network lets the check run.
+    runnable = [(r'ip_network\("<REDACTED>/10"\)', 'ip_network("192.0.2.0/24")')]
+    inbound = {**OUT_ALERT, "data": {"srcip": "9.9.9.10"}}
+    outbound = {**OUT_ALERT, "data": {**OUT_ALERT["data"], "dstip": "9.9.9.10"}}
+
+    assert evaluate(lab, parse(inbound), inbound, WORST, runnable)["should_block"] == "true"
+    assert evaluate(lab, parse(outbound), outbound, WORST, runnable)["should_block"] == "false"
+
+def test_wf1_inbound_alert_is_still_reported_as_a_source(lab_factory):
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
+    result = evaluate(lab, parse(ALERT), ALERT)
+
+    assert (result["src_ip"], result["direction"], result["ip_label"], result["ip_relation"]) == ("9.9.9.9", "inbound", "Source:", "from")
+    assert "Source IP: 9.9.9.9 (" in lab.requests[0]["prompt"]
+    opened = http_body(WF1, "thehive_case", {"evaluate_score": result})
+    assert opened["title"] == "[Auto] sshd: brute force trying to get access to the system from 9.9.9.9"
+    assert opened["description"].startswith("Source: 9.9.9.9\n")
+
+
+def test_wf1_outbound_alert_joins_the_case_for_its_destination(thehive):
+    lab = thehive([case(40, f"[Auto] {OUT_RULE} from {OWN_IP}"),  # how such a case was titled before
+                   case(41, f"[Auto] {OUT_RULE} to 203.0.113.9"), case(42, "[Auto] port scan from 203.0.113.9")])
+
+    assert lookup(lab, src_ip="203.0.113.9", ip_relation="to")["case_number"] == "41"
+    assert lookup(lab, src_ip="203.0.113.9", ip_relation="from")["case_number"] == "42"
+    assert lookup(lab, src_ip="203.0.113.9")["case_number"] == "42"  # scored before this change: no relation word
+
+
+def test_wf1_outbound_alert_to_a_new_destination_opens_its_own_case(thehive):
+    lab = thehive([case(40, f"[Auto] {OUT_RULE} from {OWN_IP}"), case(41, f"[Auto] {OUT_RULE} to 203.0.113.9")])
+
+    assert lookup(lab, src_ip="192.0.2.77", ip_relation="to") == NEW_CASE
+    assert lab.tasks == []
