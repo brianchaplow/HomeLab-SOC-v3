@@ -939,7 +939,7 @@ Note: AbuseIPDB only applies to external (public) IPs. Internal lab IPs (10.10.x
 
 ### 4.3 Reading Ollama Triage Summaries
 
-WF1 sends alert context to Ollama (qwen3:8b) with a `/no_think` prefix to suppress reasoning tokens. The LLM returns a structured triage summary containing:
+WF1 sends alert context to Ollama (qwen3:8b) with `"think": false` in the request to switch off reasoning tokens. The LLM returns a structured triage summary containing:
 
 - **Alert classification:** What type of activity this represents
 - **Risk assessment:** Contextual severity given the source, target, and technique
@@ -2009,7 +2009,7 @@ This section documents all Shuffle SOAR workflows. All workflows run on brisket 
 
 - Model: `qwen3:8b` on brisket Ollama (http://10.10.20.30:11434)
 - Temperature: 0.3 (deterministic output)
-- All prompts prefixed with `/no_think` to suppress reasoning chain
+- Every request sends `"think": false` to switch off the reasoning chain (Ollama 0.35 ignores the `/no_think` prompt prefix)
 - Response parsing strips `<think>...</think>` tags via regex
 - GPU scheduling: 3-hour minimum stagger between Ollama-heavy workflows to avoid RTX A1000 contention
 - Schedule order: 0600 WF5, 0605 WF2, 0900 WF6, 1500 WF8, 1805 WF2 (WF7 decommissioned 2026-03-12)

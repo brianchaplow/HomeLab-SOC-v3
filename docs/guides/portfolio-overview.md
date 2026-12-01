@@ -126,7 +126,7 @@ The webhook lands on Shuffle WF1 (Threat Enrichment and Auto-Block), which immed
 
 - **ML Scorer** -- sends the alert's feature vector to the XGBoost threat scoring API on brisket:5002. The model evaluates 31 behavioral features (temporal patterns, Zeek connection metadata, alert context) and returns a threat probability between 0.0 and 1.0. The model was trained on 1.28 million alerts labeled via 13 Caldera campaigns and achieves PR-AUC 0.9998.
 
-- **Ollama LLM** -- sends the alert context to qwen3:8b with a structured prompt (prefixed with `/no_think` to suppress reasoning tokens, temperature 0.3 for deterministic output). The LLM generates a natural-language triage summary explaining what the alert likely means, its potential impact, and recommended next steps.
+- **Ollama LLM** -- sends the alert context to qwen3:8b with a structured prompt (with `"think": false` in the request to switch off reasoning tokens, temperature 0.3 for deterministic output). The LLM generates a natural-language triage summary explaining what the alert likely means, its potential impact, and recommended next steps.
 
 ### Stage 3: Scoring Decision
 
@@ -360,7 +360,7 @@ Key variables include `$discord_webhook`, `$abuseipdb_key`, `$cf_api_token`, `$t
 Five workflows use the Ollama API (brisket:11434) with the `qwen3:8b` model (8 billion parameters): WF1, WF2, WF6, WF8, and WF9. Implementation details that matter for reliability:
 
 **Prompt engineering:**
-- All prompts are prefixed with `/no_think` to suppress qwen3's internal chain-of-thought reasoning tokens. Without this prefix, the model emits `<think>...</think>` blocks that consume the token budget without contributing to the output.
+- Every request sends `"think": false` to switch off qwen3's internal chain-of-thought reasoning. Ollama 0.35 ignores the older `/no_think` prompt prefix, and without the flag the model reasons before it answers, which consumes the token budget and takes several times as long without contributing to the output.
 - `num_predict` is set to 1000+ to ensure sufficient token budget for substantive analysis even if some reasoning tokens leak through.
 - Temperature is set to 0.3 for deterministic, focused output appropriate for security analysis.
 
