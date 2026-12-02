@@ -28,6 +28,12 @@ addresses and checks that Wazuh raises the alert. Its design says those alerts
 must never reach TheHive or Discord. WF1 enriched them like any other alert, so
 parse_alert now marks an alert with a documentation-range address as a synthetic
 test and leaves it alone.
+
+The ML scorer's model reads Suricata and Zeek flow fields. WF1 sent it every alert,
+and all of them were firewall or sshd alerts, which name their fields differently:
+the model scored an empty row and every alert came back "benign", in the Discord
+alert, in the TheHive case and in the prompt for the LLM's triage note. WF1 now asks
+the scorer only about an alert that has flow fields and reports the rest as "not scored".
 """
 import json
 import re
@@ -149,7 +155,7 @@ def test_wf1_enveloped_alert_runs_the_whole_enrichment_path(lab_factory):
     result, _ = run_node(WF1, "evaluate_score", {}, [upstream("parse_alert", parsed), abuseipdb],
                          execution_argument=json.dumps(ENVELOPE), retime=hosts)
 
-    assert lab.scored == [ALERT]  # the scorer gets the alert, not the envelope around it
+    assert lab.scored == []  # an sshd alert has none of the model's fields: the scorer is not asked
     assert [r["think"] for r in lab.requests] == [False]
     assert (result["src_ip"], result["agent_name"], result["triage"]) == ("9.9.9.9", "gcp-vm", TRIAGE)
     assert (result["should_alert"], result["should_block"]) == ("true", "false")
@@ -504,3 +510,72 @@ def test_wf1_real_alerts_are_not_synthetic_tests():
     assert parse(OUT_ALERT)["synthetic_test"] == "false"
     assert parse(ALERT)["synthetic_test"] == "false"
     assert parse({**OUT_ALERT, "data": {"srcip": "192.168.1.20", "dstip": OUT_DEST}})["synthetic_test"] == "false"
+
+
+# --- the ML scorer ---
+
+# A Suricata alert as Wazuh files it, with the flow fields the model was trained on.
+FLOW_ALERT = {"timestamp": "2026-12-02T09:00:00.000+0000",
+              "rule": {"level": 10, "id": "86601", "description": "Suricata: Alert - ET SCAN Suspicious inbound to MySQL port 3306",
+                       "groups": ["ids", "suricata"]},
+              "agent": {"id": "001", "name": "brisket"},
+              "data": {"event_type": "alert", "src_ip": "9.9.9.9", "src_port": "44123", "dest_ip": "192.168.1.20", "dest_port": "3306",
+                       "proto": "TCP", "flow": {"pkts_toserver": "3", "pkts_toclient": "0", "bytes_toserver": "186", "bytes_toclient": "0"},
+                       "alert": {"signature": "ET SCAN Suspicious inbound to MySQL port 3306", "category": "Potentially Bad Traffic"}},
+              "location": "/var/log/suricata/eve.json"}
+FLOW_ENVELOPE = {**ENVELOPE, "title": FLOW_ALERT["rule"]["description"], "rule_id": "86601", "all_fields": FLOW_ALERT}
+ATTACK = {**SCORE, "ml_score": 0.9731, "ml_label": "attack", "ml_prediction": 1}  # what the stand-in scorer says, if it is asked
+UNKNOWN_ADDRESS = {**ABUSEIPDB, "abuseConfidenceScore": 0, "totalReports": 0}
+NOT_SCORED = "not scored (the model does not read this alert type)"
+FIREWALL_IN = {**OUT_ALERT, "data": {**OUT_ALERT["data"], "action": "block", "srcip": "9.9.9.10", "dstip": OWN_IP}}
+
+
+@pytest.mark.parametrize("alert", [ALERT, FIREWALL_IN, OUT_ALERT], ids=["sshd", "firewall, inbound", "firewall, outbound"])
+def test_wf1_alert_without_flow_fields_is_not_sent_to_the_ml_scorer(lab_factory, alert):
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": ATTACK}, kind=RecordingLab)
+    result = evaluate(lab, parse(alert), alert)
+
+    assert lab.scored == []
+    assert (result["ml_score"], result["ml_label"], result["ml_text"]) == (0.0, "not scored", NOT_SCORED)
+    assert result["combined_score"] == 0.85  # the address's reputation alone
+    prompt = lab.requests[0]["prompt"]
+    assert prompt.endswith("AbuseIPDB score: 85/100 (40 reports).") and "ML score" not in prompt
+    assert f"\n**ML Score:** {NOT_SCORED}\n" in http_body(WF1, "discord_alert", {"evaluate_score": result})["content"]
+    assert f"\nML Score: {NOT_SCORED}\n" in http_body(WF1, "thehive_case", {"evaluate_score": result})["description"]
+
+
+@pytest.mark.parametrize("posted", [FLOW_ENVELOPE, FLOW_ALERT], ids=["integration envelope", "bare alert"])
+def test_wf1_suricata_alert_is_scored_and_reported_with_its_score(lab_factory, posted):
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": ATTACK}, kind=RecordingLab)
+    result = evaluate(lab, parse(posted), posted, UNKNOWN_ADDRESS)
+
+    assert lab.scored == [FLOW_ALERT]  # asked once, with the alert and not the envelope around it
+    assert (result["ml_score"], result["ml_label"], result["ml_text"]) == (0.9731, "attack", "0.9731 (attack)")
+    assert (result["combined_score"], result["should_alert"]) == (0.9731, "true")  # nothing is known about the address: the model's score decides
+    assert lab.requests[0]["prompt"].endswith("AbuseIPDB score: 0/100 (0 reports). ML score: 0.9731 (attack).")
+    assert "\n**ML Score:** 0.9731 (attack)\n" in http_body(WF1, "discord_alert", {"evaluate_score": result})["content"]
+    assert "\nML Score: 0.9731 (attack)\n" in http_body(WF1, "thehive_case", {"evaluate_score": result})["description"]
+
+
+def test_wf1_scorer_failure_is_reported_as_not_scored_with_the_error(lab_factory):
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": {"ml_score": "no number"}}, kind=RecordingLab)
+    result = evaluate(lab, parse(FLOW_ALERT), FLOW_ALERT)
+
+    assert len(lab.scored) == 1 and result["ml_score"] == 0.0
+    assert result["ml_label"].startswith("error: ") and result["ml_text"] == f"not scored ({result['ml_label']})"
+    assert "ML score" not in lab.requests[0]["prompt"]
+
+
+PARTIAL = {"source only": {"src_ip": "9.9.9.9", "src_port": "44123"},
+           "destination only": {"dest_ip": "192.168.1.20", "dest_port": "3306"},
+           "firewall field names": {"srcip": "9.9.9.9", "dstip": "192.168.1.20"},
+           "no data at all": None}
+
+
+@pytest.mark.parametrize("data", PARTIAL.values(), ids=PARTIAL.keys())
+def test_wf1_alert_needs_both_flow_addresses_to_be_scored(lab_factory, data):
+    alert = {k: v for k, v in {**FLOW_ALERT, "data": data}.items() if v is not None}
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": ATTACK}, kind=RecordingLab)
+    result = evaluate(lab, parse(FLOW_ALERT), alert)
+
+    assert lab.scored == [] and (result["ml_label"], result["ml_text"]) == ("not scored", NOT_SCORED)
