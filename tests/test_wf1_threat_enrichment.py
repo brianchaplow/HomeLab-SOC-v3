@@ -50,6 +50,10 @@ The messages showed such a lookup as "Score: 0/100" with 0 reports, and the LLM 
 told the same, so an alert raised because nothing is known about the address read as
 an alert about a clean one. The Discord alert, the TheHive case and the prompt now say
 that the lookup failed. For an answered lookup all three read exactly as before.
+
+WF1 is the trial for a different local model: evaluate_score asks gemma4:e4b for the
+triage note and for the ML explanation, and its result says which model wrote them.
+The other workflows still call qwen3:8b.
 """
 import json
 import re
@@ -692,3 +696,25 @@ def test_wf1_messages_show_an_answered_lookup_as_before(lab_factory, score, repo
     case = http_body(WF1, "thehive_case", {"evaluate_score": result})["description"]
     assert f"**IP:** 9.9.9.9 | **Score:** {score}/100 | **Reports:** {reports}\n" in alert
     assert f"\nAbuseIPDB: {score}/100 ({reports} reports)\n" in case
+
+
+# --- the LLM ---
+
+TRIAL_MODEL = "gemma4:e4b"
+
+
+def test_wf1_triage_asks_the_trial_model_with_thinking_off(lab_factory):
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
+    result = evaluate(lab, parse(ALERT), ALERT)
+
+    assert [(r["model"], r["think"], r["stream"]) for r in lab.requests] == [(TRIAL_MODEL, False, False)]
+    assert (result["llm_model"], result["triage"]) == (TRIAL_MODEL, TRIAGE)
+
+
+def test_wf1_ml_explainer_asks_the_trial_model_too(lab_factory):
+    explained = {**ATTACK, "features": {"bytes_toclient": 0.41, "dest_is_winrm": 0.22}}  # a scorer that names its features
+    lab = lab_factory([("ok", TRIAGE), ("ok", "Mostly the reply size.")], search={"/score": explained})
+    result = evaluate(lab, parse(FLOW_ALERT), FLOW_ALERT, UNKNOWN_ADDRESS)
+
+    assert [(r["model"], r["think"]) for r in lab.requests] == [(TRIAL_MODEL, False), (TRIAL_MODEL, False)]
+    assert (result["llm_model"], result["triage"], result["ml_explanation"]) == (TRIAL_MODEL, TRIAGE, "Mostly the reply size.")

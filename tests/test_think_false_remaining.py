@@ -38,11 +38,11 @@ def lab_factory():
         lab.close()
 
 
-def thinking_off(lab, calls):
+def thinking_off(lab, calls, model="qwen3:8b"):
     """The node made `calls` generate requests and every one of them turns thinking off."""
     flags = [r.get("think", "missing") for r in lab.requests]
     assert flags == [False] * calls and all(flag is False for flag in flags), flags
-    assert all(r["model"] == "qwen3:8b" for r in lab.requests)
+    assert all(r["model"] == model for r in lab.requests)
     assert all(r["prompt"].startswith("/no_think ") for r in lab.requests)
 
 
@@ -82,7 +82,7 @@ def test_wf1_triage_and_ml_explainer_both_turn_thinking_off(lab_factory):
     lab = lab_factory([("ok", TRIAGE), ("ok", EXPLANATION)], search={"/score": HIGH_ML})
     result = evaluate_score(lab)
 
-    thinking_off(lab, 2)
+    thinking_off(lab, 2, model="gemma4:e4b")  # WF1 is the trial for this model
     assert (result["triage"], result["ml_explanation"]) == (TRIAGE, EXPLANATION)
     assert (result["should_alert"], result["should_block"]) == ("true", "false")
     alert = http_body(WF1, "discord_alert", {"evaluate_score": result})  # raises on invalid JSON
@@ -95,7 +95,7 @@ def test_wf1_triage_alone_turns_thinking_off(lab_factory):
     lab = lab_factory([("ok", TRIAGE)], search={"/score": LOW_ML})
     result = evaluate_score(lab)
 
-    thinking_off(lab, 1)  # the ML explainer only runs at ml_score 0.7 and up
+    thinking_off(lab, 1, model="gemma4:e4b")  # the ML explainer only runs at ml_score 0.7 and up
     assert (result["triage"], result["ml_explanation"]) == (TRIAGE, "")
     assert TRIAGE in http_body(WF1, "discord_alert", {"evaluate_score": result})["content"]
 
