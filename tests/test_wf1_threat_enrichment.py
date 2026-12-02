@@ -45,6 +45,11 @@ A reputation lookup that fails (an HTTP error, a rate limit) leaves the score at
 which reads like an address nobody has reported. With the rule above that would
 silently drop a level 10 alert whenever AbuseIPDB is down. The result now says
 whether the reputation is known, and a level 10 or 11 rule is raised when it is not.
+
+The messages showed such a lookup as "Score: 0/100" with 0 reports, and the LLM was
+told the same, so an alert raised because nothing is known about the address read as
+an alert about a clean one. The Discord alert, the TheHive case and the prompt now say
+that the lookup failed. For an answered lookup all three read exactly as before.
 """
 import json
 import re
@@ -658,3 +663,32 @@ def test_wf1_failed_lookup_does_not_raise_a_rule_below_level_10(lab_factory):
     result = evaluate_after_lookup(lab, alert, FAILED_LOOKUPS["HTTP 520 from Cloudflare"])
 
     assert (result["reputation_known"], result["should_alert"], result["severity"]) == ("false", "false", 1)
+
+
+# --- what the messages say about the reputation ---
+
+def test_wf1_messages_say_the_lookup_failed_instead_of_a_score_of_zero(lab_factory):
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
+    result = evaluate_after_lookup(lab, ALERT, FAILED_LOOKUPS["HTTP 520 from Cloudflare"])
+
+    assert (result["score_text"], result["reports_text"], result["abuse_score"]) == ("lookup failed", "unknown", 0)
+    prompt = lab.requests[0]["prompt"]
+    assert prompt.endswith("Source IP: 9.9.9.9 (XX, Unknown). The AbuseIPDB lookup failed, so the reputation of the address is unknown.")
+    alert = http_body(WF1, "discord_alert", {"evaluate_score": result})["content"]
+    case = http_body(WF1, "thehive_case", {"evaluate_score": result})["description"]
+    assert "**IP:** 9.9.9.9 | **Score:** lookup failed | **Reports:** unknown\n" in alert
+    assert "\nAbuseIPDB: lookup failed (unknown reports)\n" in case
+    assert not any("0/100" in text or "0 reports" in text for text in (prompt, alert, case))
+
+
+@pytest.mark.parametrize("score, reports", [(85, 40), (0, 0)], ids=["an address with a bad reputation", "an address nobody has reported"])
+def test_wf1_messages_show_an_answered_lookup_as_before(lab_factory, score, reports):
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
+    result = evaluate(lab, parse(ALERT), ALERT, {**ABUSEIPDB, "abuseConfidenceScore": score, "totalReports": reports})
+
+    assert (result["score_text"], result["reports_text"]) == (f"{score}/100", str(reports))
+    assert lab.requests[0]["prompt"].endswith(f"Source IP: 9.9.9.9 (NL, Example Hosting). AbuseIPDB score: {score}/100 ({reports} reports).")
+    alert = http_body(WF1, "discord_alert", {"evaluate_score": result})["content"]
+    case = http_body(WF1, "thehive_case", {"evaluate_score": result})["description"]
+    assert f"**IP:** 9.9.9.9 | **Score:** {score}/100 | **Reports:** {reports}\n" in alert
+    assert f"\nAbuseIPDB: {score}/100 ({reports} reports)\n" in case
