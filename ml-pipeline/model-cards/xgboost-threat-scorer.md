@@ -3,7 +3,9 @@
 **Author:** Brian Chaplow
 **Version:** v3 (deployed 2026-02-12, patch 2026-02-18)
 **Format:** [Model Cards for Model Reporting](https://arxiv.org/abs/1810.03993) (Mitchell et al., 2019)
-**Last Updated:** 2026-02-19
+**Last Updated:** 2026-12-02
+
+> **Status, 2026-12-02.** A review of the live deployment found that this model does not do what the card describes. As deployed it scores an alert as an attack when the source is in the targets VLAN and as benign otherwise, and neither workflow below gives it input it can use. Sections 6 and 7 describe the February 2026 evaluation and design. See "Findings from the December 2026 review" in section 9.
 
 ---
 
@@ -20,7 +22,7 @@
 | **Model Artifact** | `soc-ml/models/v3_20260213_173915/` |
 | **Input** | Wazuh SIEM alert enriched with Zeek network connection data |
 | **Output** | Threat probability score in the range [0.0, 1.0] |
-| **Features** | 102 engineered features (31 from Zeek conn enrichment); behavioral only, no IP-based features |
+| **Features** | 102 engineered features (31 from Zeek conn enrichment); behavioral by design; see the December 2026 findings in section 9 on the VLAN features |
 | **Training Records** | 1.28 million alerts |
 | **License** | MIT |
 
@@ -52,7 +54,7 @@ Real-time threat scoring of SIEM alerts within a SOC triage workflow. The model 
 
 | Workflow | Integration |
 |----------|-------------|
-| **WF1** (Threat Enrichment and Auto-Block) | Scores alerts via REST API; combined score drives routing to TheHive case creation and Discord notification |
+| **WF1** (Threat Enrichment and Auto-Block) | Asks the scorer only about alerts with Suricata flow fields. None has reached WF1 so far, so every alert is reported as "not scored" and routing rests on AbuseIPDB and the rule level |
 | **WF6** (Model Drift Detector) | Samples 150 recent alerts daily, scores them, and compares the score distribution against the training baseline |
 
 ### Intended Users
@@ -143,7 +145,7 @@ All features are behavioral -- the pipeline deliberately excludes IP addresses a
 
 ### Key Design Decisions
 
-- **No IP-based features.** Source and destination IPs are used only for Zeek enrichment joins, never as model inputs. This prevents the model from memorizing lab-specific addressing.
+- **No IP-based features.** Source and destination IPs are used only for Zeek enrichment joins, never as model inputs. This prevents the model from memorizing lab-specific addressing. It does not hold for the deployed feature set: see the December 2026 findings in section 9.
 - **No severity/signature_id features.** These fields directly encode the label (high severity correlates with attacks by definition) and were excluded to prevent label leakage.
 - **Zeek conn.log enrichment.** Each Wazuh alert is joined to the nearest Zeek connection record by 5-tuple (source IP, destination IP, source port, destination port, protocol) and timestamp proximity. This adds 31 features describing the underlying network session (duration, bytes, connection state, service identification via DPI). The enrichment hit rate is approximately 20%.
 - **`_safe_col()` robustness fix (2026-02-18).** The `FeatureEngineer` class had 14 instances of `df.get('col', 0)` that returned a scalar `0` when a column was absent, causing downstream `pd.to_numeric().fillna()` to fail. A `_safe_col()` static method was added to always return a `pd.Series`, deployed to both the training environment and the production container.
@@ -196,7 +198,7 @@ The production system uses a hybrid scoring architecture that combines the XGBoo
 
 ### WF6: Model Drift Detector
 
-A dedicated Shuffle SOAR workflow (WF6) runs daily via system cron to monitor for distribution shift between training-time and production-time feature distributions.
+A dedicated Shuffle SOAR workflow (WF6) runs daily via system cron to monitor for distribution shift between training-time and production-time feature distributions. As of December 2026 it does not do this: see the findings in section 9.
 
 | Parameter | Value |
 |-----------|-------|
@@ -238,7 +240,7 @@ The model should be retrained when:
 
 ### Transparency
 
-- **LLM explainability.** When the ML score exceeds 0.7, Shuffle WF1 uses Ollama (qwen3:8b) to generate a plain-language explanation of the top contributing features. This explanation is included in the TheHive case description and the Discord alert, making the model's reasoning accessible to analysts.
+- **LLM explainability (not active).** WF1 has a step that asks the local LLM to explain the top contributing features of a score above 0.7. The scorer returns no feature list, so the step has never run.
 - **Open source.** The training pipeline, feature engineering code, and model artifacts are available in the [soc-ml repository](https://github.com/brianchaplow/soc-ml).
 
 ---
@@ -256,6 +258,26 @@ The model should be retrained when:
 4. **Ground truth coverage.** Labels come from Caldera adversary simulation and manual red-team exercises. Attack types not represented in these exercises (insider threats, supply chain attacks, novel zero-days) are not present in the positive class. The IsolationForest anomaly component partially mitigates this gap.
 
 5. **Single-environment training.** The model has only been trained on data from one network topology. Transfer to networks with different VLAN structures, agent configurations, or alert volume profiles may require retraining.
+
+### Findings from the December 2026 review
+
+A review of the live deployment on 2026-12-02 found that the model, as deployed, separates alerts by where they come from and not by what they do. The evaluation figures in section 6 have not been reproduced since February 2026 and should not be read as a measure of attack detection.
+
+1. **Source-location shortcut.** Of 119 real Suricata alerts from the last 7 days with a source in the targets VLAN (VLAN 40), the median score was 0.98 and 72 scored above 0.5. 108 of the 119 were routine `apt` update traffic. Samples of 150 alerts from each of VLANs 10, 20, 30 and 50 (100,522 alerts in all) never scored above 0.01. In 1,728 synthetic bursts that varied source, destination, port, burst size and Zeek state, 48 scored above 0.5, all with a VLAN 40 source. With an internet source the highest score was 0.007.
+
+2. **The deployed feature set uses location.** `vlan`, the `vlan_*` flags and the internal source and destination flags are derived from the source and destination addresses. The statement in section 5 that no IP-based features are used does not hold for the deployed feature set.
+
+3. **The evaluation likely measured the shortcut.** The split was by time, so the training and test data held the same source pattern. The model has not been validated on a held-out campaign.
+
+4. **WF1 gives the model nothing it can read.** Every alert WF1 handles is a firewall or sshd alert, with none of the model's fields. Since December 2026 WF1 reports such alerts as "not scored". Suricata alerts are level 3 and WF1 handles level 8 and above, so none has reached its scoring step.
+
+5. **WF6 does not measure drift.** Its query asks only for fields the model does not read. Every daily run reports a mean, median and 95th percentile of 0.0001 and the status STABLE.
+
+6. **Scoring differs from training.** When one alert is scored at a time, the 5-minute connection counts are always 1 and the Zeek fields are absent.
+
+7. **The explanation step has never run.** The scorer returns no feature list, so the WF1 step that explains the top features of a high score cannot run.
+
+Retraining without location features, validated by campaign, is being planned.
 
 ### Recommendations
 
@@ -288,7 +310,7 @@ The model should be retrained when:
 | Container | `ml-scorer` (Docker on brisket, port 5002) |
 | API framework | FastAPI |
 | GPU sharing | RTX A1000 shared with Ollama; `OLLAMA_KEEP_ALIVE=5m` releases VRAM when idle; XGBoost falls back to CPU (Ultra 9 285) if GPU is occupied |
-| SOAR integration | Shuffle WF1 calls `POST /score` with alert JSON |
+| SOAR integration | Shuffle WF1 calls `POST /score` with alert JSON, for alerts with Suricata flow fields only |
 | Drift monitoring | Shuffle WF6 calls `/score` with sampled alerts daily |
 
 ---

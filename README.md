@@ -162,7 +162,7 @@ Eighteen Shuffle SOAR workflow exports (17 active, WF7 decommissioned) automate 
 | WF2 | **Watch Turnover Digest** | Cron (06:05 / 18:05 EST) | Navy-style shift handoff digest with LLM narrative |
 | WF3 | **Detection Gap Analyzer** | Webhook (on demand) | Caldera campaign coverage vs. Wazuh detections: MITRE ATT&CK gap report |
 | WF5 | **Daily Alert Cluster Triage** | Cron (06:00 EST) | Cluster + LLM classify (CAMPAIGN / ROUTINE / INVESTIGATE): TheHive alerts |
-| WF6 | **Model Drift Detector** | Cron (09:00 EST) | Feature distribution monitoring: alerts on score drift |
+| WF6 | **Model Drift Detector** | Cron (09:00 EST) | Daily check of the ML score distribution. As built it samples fields the model does not read, so it cannot detect drift yet |
 | WF7 | **Honeypot Intel Report** | Cron (Sun 12:00 EST) | ~~Weekly honeypot analysis~~ (decommissioned 2026-03-12) |
 | WF8 | **LLM Log Anomaly Finder** | Cron (15:00 EST) | Rare alert pattern classification: catches rule-blind anomalies |
 | WF9 | **Stalker Visit Alert** | Cron (every 5 min) | Visitor fingerprint monitoring and alerting |
@@ -202,15 +202,15 @@ flowchart TD
 
 ## ML Pipeline
 
-Custom ML threat detection pipeline trained on labeled attack traffic from Caldera campaigns and the `run_attack.sh` framework. The XGBoost binary classifier achieves **PR-AUC 0.9998** on temporal test splits.
+Custom ML threat detection pipeline trained on labeled attack traffic from Caldera campaigns and the `run_attack.sh` framework. The XGBoost binary classifier achieves **PR-AUC 0.9998** on temporal test splits. A December 2026 review of the live deployment found that the model keys on the source VLAN, so that figure does not show what it appears to. The model card has the findings.
 
 **Architecture:**
 - **Training data:** 1.28M records from Wazuh alerts + Zeek conn.log, enriched with Caldera ground-truth labels
-- **Features:** 31 behavioral features (temporal, Zeek connection, alert context) -- no IP-based features to avoid network-specific bias
+- **Features:** 31 behavioral features (temporal, Zeek connection, alert context) -- designed without IP-based features, but the deployed set includes VLAN and internal-address flags derived from the addresses
 - **Models trained:** XGBoost, LightGBM, RandomForest, LogisticRegression, IsolationForest, SelfTrainingClassifier
 - **Hybrid scoring:** `(1-w) * xgboost_prob + w * isolation_forest_score` for zero-day coverage
 - **Deployment:** FastAPI container on brisket (port 5002), GPU-accelerated inference on RTX A1000
-- **Integration:** Shuffle WF1 (real-time scoring), WF6 (daily drift monitoring)
+- **Integration:** Shuffle WF1 asks the scorer only about alerts with Suricata flow fields (none so far, so alerts are reported as "not scored"). WF6 runs a daily drift check that does not yet measure the model
 
 Model card with evaluation metrics, intended use, and limitations: [`ml-pipeline/model-cards/xgboost-threat-scorer.md`](ml-pipeline/model-cards/xgboost-threat-scorer.md)
 

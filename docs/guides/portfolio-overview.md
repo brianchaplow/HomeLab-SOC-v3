@@ -189,7 +189,7 @@ The alert lifecycle does not end at case closure. Multiple scheduled workflows f
 
 - **WF2 (Watch Turnover Digest)** -- runs every 12 hours (06:05 and 18:05 EST), summarizing recent alert activity with an LLM-generated narrative for shift handoff context
 - **WF5 (Daily Alert Cluster Triage)** -- runs daily at 12:00 EST Mon--Sat, grouping alerts by behavioral similarity and generating LLM-powered cluster summaries to identify campaigns or persistent threats
-- **WF6 (Model Drift Detector)** -- runs daily at 09:00 EST, sampling 150 recent alerts and comparing their ML score distribution against a stored baseline. Drift metrics are written to the `ml-drift` index in ELK
+- **WF6 (Model Drift Detector)** -- runs daily at 09:00 EST, sampling 150 recent alerts and comparing their ML score distribution against a stored baseline. As of December 2026 the sample holds none of the fields the model reads, so every run reports the same flat scores (see the model card). Drift metrics are written to the `ml-drift` index in ELK
 - **WF8 (LLM Log Anomaly Finder)** -- runs daily at 15:00 EST, scanning for rare alert patterns that rule-based detection might miss, using LLM classification
 - **WF9 (Stalker Visit Alert)** -- runs every 5 minutes, monitoring portfolio site access logs for anomalous visitor patterns and delivering alerts to Discord
 - **CS1 (Capitol Signals)** -- runs daily at 21:00 EST, collecting congressional trade disclosures and correlating against market data
@@ -425,7 +425,7 @@ The trained XGBoost model is deployed as a FastAPI service inside a Docker conta
 
 **Integration points:**
 - **Shuffle WF1** sends alerts to the scorer in real time; the combined score (ML + AbuseIPDB) determines response actions
-- **Shuffle WF6** runs daily model drift detection by sampling 150 recent alerts, scoring them, and comparing the score distribution against a stored baseline. Drift metrics are written to the `ml-drift` index in ELK for trend analysis
+- **Shuffle WF6** runs daily model drift detection by sampling 150 recent alerts, scoring them, and comparing the score distribution against a stored baseline. As of December 2026 the sample holds none of the fields the model reads, so every run reports the same flat scores (see the model card). Drift metrics are written to the `ml-drift` index in ELK for trend analysis
 
 ### Six Models Trained
 
@@ -719,7 +719,7 @@ Wazuh agents on all 12 endpoints provide file integrity monitoring, vulnerabilit
 1,345 Elastic Security detection rules on haccp cover MITRE ATT&CK tactics. 9 Shuffle SOAR workflows automate enrichment, triage, and response. TheHive and Cortex manage cases with 5 threat intelligence analyzers. OpenCTI aggregates CTI from 6 connectors. Velociraptor provides endpoint forensics across 7 clients.
 
 **Layer 6 -- AI/ML Augmentation**
-XGBoost threat scorer (PR-AUC 0.9998) provides real-time behavioral classification. Ollama LLM (qwen3:8b) generates analyst-facing triage narratives, anomaly classifications, and intelligence reports. WF6 monitors model drift to ensure ML accuracy over time. WF8 catches patterns that rule-based detection misses.
+An XGBoost threat scorer is deployed. A December 2026 review found that it keys on the source VLAN and that no workflow gives it usable input (see the model card). Ollama LLM (qwen3:8b) generates analyst-facing triage narratives, anomaly classifications, and intelligence reports. WF6 runs a daily drift check that does not yet measure the model. WF8 catches patterns that rule-based detection misses.
 
 ### Docker Targets on VLAN 40
 

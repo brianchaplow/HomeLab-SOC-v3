@@ -2232,6 +2232,8 @@ Top 10 Clusters (24h):
 
 **Purpose:** Monitors ML scorer behavior for distribution drift. Samples recent alerts, scores them via the ML scorer, and compares the score distribution against the training baseline.
 
+**Known gap (2026-12):** the sample holds none of the fields the model reads, so every run reports the same flat scores and STABLE. See the model card.
+
 **Trigger:** Cron at 0900 EST daily.
 
 **Manual execution:**
