@@ -22,6 +22,12 @@ An alert about an outbound connection has one of the lab's own public addresses
 as its source. WF1 worked on the source, so it looked up the lab's own address
 and filed every such alert under it: one case, whatever the destination. For
 those alerts WF1 now works on the destination.
+
+The lab's detection canary makes synthetic test connections to documentation-range
+addresses and checks that Wazuh raises the alert. Its design says those alerts
+must never reach TheHive or Discord. WF1 enriched them like any other alert, so
+parse_alert now marks an alert with a documentation-range address as a synthetic
+test and leaves it alone.
 """
 import json
 import re
@@ -124,7 +130,7 @@ def test_wf1_parse_alert_finds_the_alert_in_either_shape(posted):
     assert result == {
         "src_ip": "9.9.9.9", "is_external": "true", "rule_level": 10, "rule_id": "5712",
         "rule_description": "sshd: brute force trying to get access to the system",
-        "agent_name": "gcp-vm", "timestamp": "2026-11-29T14:00:04.123+0000", "should_enrich": "true", "direction": "inbound",
+        "agent_name": "gcp-vm", "timestamp": "2026-11-29T14:00:04.123+0000", "should_enrich": "true", "direction": "inbound", "synthetic_test": "false",
     }
 
 
@@ -350,15 +356,17 @@ def test_wf1_alert_still_posts_when_thehive_cannot_be_reached():
 
 # --- outbound alerts ---
 
-OWN_IP = "198.51.100.7"  # stands in for the lab's own public address
+# Stand-ins that are globally routable, as the real addresses are: two public DNS resolvers.
+OWN_IP = "149.112.112.112"  # the lab's own public address
+OUT_DEST = "208.67.222.222"  # where the outbound connection goes
 OWN = {"own_public_ips": OWN_IP}
-OUT_RULE = f"Outbound connection to threat-intel IP - possible C2 ({OWN_IP} -> 203.0.113.9)"
+OUT_RULE = f"Outbound connection to threat-intel IP - possible C2 ({OWN_IP} -> {OUT_DEST})"
 # The lab's firewall logs a connection going out with the lab's own public address as its source.
 OUT_ALERT = {"timestamp": "2026-12-01T10:00:02.000+0000",
-            "rule": {"level": 12, "id": "100203", "description": OUT_RULE, "groups": ["threat_intel", "firewall_ti"]},
-            "agent": {"id": "001", "name": "brisket"},
-            "data": {"action": "pass", "protocol": "tcp", "srcip": OWN_IP, "srcport": "40000", "dstip": "203.0.113.9", "dstport": "80"},
-            "location": "/var/log/opnsense-filterlog.log"}
+             "rule": {"level": 12, "id": "100203", "description": OUT_RULE, "groups": ["threat_intel", "firewall_ti"]},
+             "agent": {"id": "001", "name": "brisket"},
+             "data": {"action": "pass", "protocol": "tcp", "srcip": OWN_IP, "srcport": "40000", "dstip": OUT_DEST, "dstport": "80"},
+             "location": "/var/log/opnsense-filterlog.log"}
 WORST = {**ABUSEIPDB, "abuseConfidenceScore": 100, "totalReports": 50}  # enough to block an inbound source
 
 
@@ -377,16 +385,15 @@ def evaluate(lab, parsed, alert, abuse=ABUSEIPDB, also=()):
     return result
 
 
-@pytest.mark.parametrize("destination", ["203.0.113.9", "9.9.9.9"], ids=["documentation range, as a synthetic test alert", "globally routable"])
-def test_wf1_outbound_alert_is_worked_on_its_destination(destination):
-    result = parse({**OUT_ALERT, "data": {**OUT_ALERT["data"], "dstip": destination}})
+def test_wf1_outbound_alert_is_worked_on_its_destination():
+    result = parse(OUT_ALERT)
 
-    assert (result["src_ip"], result["direction"]) == (destination, "outbound")
+    assert (result["src_ip"], result["direction"], result["synthetic_test"]) == (OUT_DEST, "outbound", "false")
     assert (result["is_external"], result["should_enrich"]) == ("true", "true")
 
 
 STAYS = {"destination inside the lab": {"srcip": OWN_IP, "dstip": "192.168.1.20"},
-         "destination is the lab's own too": {"srcip": OWN_IP, "dstip": "198.51.100.3"},
+         "destination is the lab's own too": {"srcip": OWN_IP, "dstip": "149.112.112.115"},
          "multicast destination": {"srcip": OWN_IP, "dstip": "224.0.1.1"},
          "destination is not an address": {"srcip": OWN_IP, "dstip": "gateway"},
          "no destination": {"srcip": OWN_IP}}
@@ -394,12 +401,12 @@ STAYS = {"destination inside the lab": {"srcip": OWN_IP, "dstip": "192.168.1.20"
 
 @pytest.mark.parametrize("data", STAYS.values(), ids=STAYS.keys())
 def test_wf1_alert_from_the_lab_stays_on_its_source_without_a_remote_destination(data):
-    result = parse({**OUT_ALERT, "data": data}, {"own_public_ips": "192.0.2.200, 198.51.100.0/29"})
+    result = parse({**OUT_ALERT, "data": data}, {"own_public_ips": "208.67.220.220, 149.112.112.112/29"})
 
     assert (result["src_ip"], result["direction"]) == (OWN_IP, "inbound")
 
 
-@pytest.mark.parametrize("destination", [OWN_IP, "203.0.113.9"], ids=["to the lab", "to somewhere else"])
+@pytest.mark.parametrize("destination", [OWN_IP, OUT_DEST], ids=["to the lab", "to somewhere else"])
 def test_wf1_alert_from_outside_is_still_worked_on_its_source(destination):
     result = parse({**OUT_ALERT, "data": {"srcip": "9.9.9.9", "dstip": destination}})
 
@@ -418,12 +425,12 @@ def test_wf1_outbound_alert_is_reported_as_a_destination(lab_factory):
     parsed = parse(OUT_ALERT)
     result = evaluate(lab, parsed, OUT_ALERT, WORST)
 
-    assert (result["src_ip"], result["direction"], result["ip_label"], result["ip_relation"]) == ("203.0.113.9", "outbound", "Destination:", "to")
+    assert (result["src_ip"], result["direction"], result["ip_label"], result["ip_relation"]) == (OUT_DEST, "outbound", "Destination:", "to")
     assert (result["should_alert"], result["should_block"], result["severity"]) == ("true", "false", 2)
-    assert "Destination IP: 203.0.113.9 (" in lab.requests[0]["prompt"] and "Source IP" not in lab.requests[0]["prompt"]
+    assert f"Destination IP: {OUT_DEST} (" in lab.requests[0]["prompt"] and "Source IP" not in lab.requests[0]["prompt"]
     opened = http_body(WF1, "thehive_case", {"evaluate_score": result})
-    assert opened["title"] == f"[Auto] {OUT_RULE} to 203.0.113.9"
-    assert opened["description"].startswith("Destination: 203.0.113.9\n")
+    assert opened["title"] == f"[Auto] {OUT_RULE} to {OUT_DEST}"
+    assert opened["description"].startswith(f"Destination: {OUT_DEST}\n")
     ran = nodes_that_run({"parse_alert": parsed, "evaluate_score": result, "check_existing_case": NEW_CASE})
     assert ran == ENRICHED | {"check_existing_case", "thehive_case", "discord_alert"}
 
@@ -438,6 +445,7 @@ def test_wf1_outbound_alert_does_not_block_an_address_an_inbound_alert_would(lab
     assert evaluate(lab, parse(inbound), inbound, WORST, runnable)["should_block"] == "true"
     assert evaluate(lab, parse(outbound), outbound, WORST, runnable)["should_block"] == "false"
 
+
 def test_wf1_inbound_alert_is_still_reported_as_a_source(lab_factory):
     lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
     result = evaluate(lab, parse(ALERT), ALERT)
@@ -451,15 +459,48 @@ def test_wf1_inbound_alert_is_still_reported_as_a_source(lab_factory):
 
 def test_wf1_outbound_alert_joins_the_case_for_its_destination(thehive):
     lab = thehive([case(40, f"[Auto] {OUT_RULE} from {OWN_IP}"),  # how such a case was titled before
-                   case(41, f"[Auto] {OUT_RULE} to 203.0.113.9"), case(42, "[Auto] port scan from 203.0.113.9")])
+                   case(41, f"[Auto] {OUT_RULE} to {OUT_DEST}"), case(42, f"[Auto] port scan from {OUT_DEST}")])
 
-    assert lookup(lab, src_ip="203.0.113.9", ip_relation="to")["case_number"] == "41"
-    assert lookup(lab, src_ip="203.0.113.9", ip_relation="from")["case_number"] == "42"
-    assert lookup(lab, src_ip="203.0.113.9")["case_number"] == "42"  # scored before this change: no relation word
+    assert lookup(lab, src_ip=OUT_DEST, ip_relation="to")["case_number"] == "41"
+    assert lookup(lab, src_ip=OUT_DEST, ip_relation="from")["case_number"] == "42"
+    assert lookup(lab, src_ip=OUT_DEST)["case_number"] == "42"  # scored before this change: no relation word
 
 
 def test_wf1_outbound_alert_to_a_new_destination_opens_its_own_case(thehive):
-    lab = thehive([case(40, f"[Auto] {OUT_RULE} from {OWN_IP}"), case(41, f"[Auto] {OUT_RULE} to 203.0.113.9")])
+    lab = thehive([case(40, f"[Auto] {OUT_RULE} from {OWN_IP}"), case(41, f"[Auto] {OUT_RULE} to {OUT_DEST}")])
 
-    assert lookup(lab, src_ip="192.0.2.77", ip_relation="to") == NEW_CASE
+    assert lookup(lab, src_ip="9.9.9.10", ip_relation="to") == NEW_CASE
     assert lab.tasks == []
+
+
+# --- synthetic test alerts ---
+
+# What the lab's detection canary produces: a connection from the lab to a documentation-range address.
+CANARY = {**OUT_ALERT, "data": {**OUT_ALERT["data"], "dstip": "203.0.113.9"}}
+
+
+def test_wf1_detection_canary_alert_is_recognised_and_left_alone():
+    result = parse(CANARY)
+
+    assert (result["src_ip"], result["direction"]) == ("203.0.113.9", "outbound")
+    assert (result["synthetic_test"], result["should_enrich"]) == ("true", "false")
+    assert nodes_that_run({"parse_alert": result}) == {"parse_alert"}
+
+
+SYNTHETIC = {"from the lab to a documentation address": {"srcip": OWN_IP, "dstip": "192.0.2.5"},
+             "from outside to a documentation address": {"srcip": "9.9.9.9", "dstip": "198.51.100.20"},
+             "from a documentation address": {"srcip": "203.0.113.50"},
+             "from a documentation address to the lab": {"srcip": "203.0.113.50", "dstip": OWN_IP}}
+
+
+@pytest.mark.parametrize("data", SYNTHETIC.values(), ids=SYNTHETIC.keys())
+def test_wf1_alert_with_a_documentation_range_address_is_a_synthetic_test(data):
+    result = parse({**OUT_ALERT, "data": data})
+
+    assert (result["synthetic_test"], result["should_enrich"]) == ("true", "false")
+
+
+def test_wf1_real_alerts_are_not_synthetic_tests():
+    assert parse(OUT_ALERT)["synthetic_test"] == "false"
+    assert parse(ALERT)["synthetic_test"] == "false"
+    assert parse({**OUT_ALERT, "data": {"srcip": "192.168.1.20", "dstip": OUT_DEST}})["synthetic_test"] == "false"
