@@ -2035,10 +2035,10 @@ curl -s http://10.10.20.30:5001/api/v1/workflows \
 1. Parse incoming alert JSON
 2. Extract source IP, check if external (skip RFC1918/internal)
 3. AbuseIPDB lookup: confidence score, report count, country, ISP
-4. ML Scorer: POST to http://10.10.20.30:5002/score with alert JSON -> ml_score (0-1), ml_label, top features
+4. ML Scorer: only for an alert with Suricata flow fields (`data.src_ip` and `data.dest_ip`). POST to http://10.10.20.30:5002/score with alert JSON -> ml_score (0-1), ml_label. The model does not read firewall or sshd alerts, so those are reported as "not scored" and the scorer is not asked
 5. Combined score: `max(abuse_normalized, ml_score)` where `abuse_normalized = abuseipdb_confidence / 100`
 6. Dedup check: skip if same source IP alerted within 24 hours
-7. Ollama triage: 1-2 sentence analyst summary. If ml_score >= 0.7, includes top 7 feature analysis
+7. Ollama triage: 1-2 sentence analyst summary. The ML score is part of the prompt only when the alert was scored. The top 7 feature analysis for ml_score >= 0.7 needs a feature list, which the scorer does not return today, so it does not run
 8. TheHive case creation: if combined_score >= 0.7 OR rule_level >= 10
 9. Cloudflare block: if abuse_score >= 90 AND reports >= 5 AND NOT whitelisted. **Currently disabled** (branch condition `HONEYPOT_DISABLED` set to preserve honeypot research value)
 10. Discord notification with scores, classification, and triage summary

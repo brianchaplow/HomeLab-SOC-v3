@@ -56,8 +56,9 @@ def never_cut_mid_separator(texts, limit):
 
 # --- WF1: evaluate_score feeds the Discord alert and the TheHive case ---
 
+# The alert has flow fields, so evaluate_score asks the ML scorer about it (see test_wf1_threat_enrichment).
 ALERT = {"rule": {"id": "5712", "level": 10, "description": "sshd: brute force trying to get access to the system"},
-         "agent": {"name": "smokehouse"}, "data": {"srcip": "203.0.113.50"}}
+         "agent": {"name": "smokehouse"}, "data": {"src_ip": "203.0.113.50", "dest_ip": "192.168.1.20"}}
 PARSED = {"src_ip": "203.0.113.50", "rule_level": 10, "rule_id": "5712",
           "rule_description": 'sshd: "brute force" on C:\\hosts', "agent_name": "smokehouse",
           "timestamp": "2026-11-29T12:00:00Z", "should_enrich": "true"}

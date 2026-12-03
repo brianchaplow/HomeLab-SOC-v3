@@ -46,7 +46,7 @@ In the production SOAR workflow (WF1), the final alert score is computed as `max
 
 ### Primary Use Case
 
-Real-time threat scoring of SIEM alerts within a SOC triage workflow. The model is integrated into Shuffle SOAR Workflow 1 (Threat Enrichment and Auto-Block), where it scores every incoming Wazuh alert before human review.
+Real-time threat scoring of SIEM alerts within a SOC triage workflow. The model is integrated into Shuffle SOAR Workflow 1 (Threat Enrichment and Auto-Block), where it scores alerts that carry Suricata flow fields before human review. Firewall and sshd alerts have none of the fields the model reads, so WF1 reports them as "not scored" instead of sending them to the model.
 
 ### Supported Workflows
 
