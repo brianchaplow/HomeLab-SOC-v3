@@ -346,7 +346,7 @@ OpenSearch (brisket:9200)
          |
     Deploy to ml-scorer (brisket:5002, FastAPI + Docker)
          |
-    Shuffle WF1 (real-time scoring) + WF6 (drift detection)
+    Shuffle WF1 (scores alerts with Suricata flow fields only) + WF6 (daily drift check)
 ```
 
 ### Metrics Pipeline
@@ -400,7 +400,7 @@ The lab implements multiple overlapping security boundaries:
 **Layer 6 -- AI/ML Augmentation**
 - XGBoost threat scorer (PR-AUC 0.9998) for real-time alert scoring
 - Ollama LLM (qwen3:8b) for alert triage narratives, anomaly classification, and intel reports
-- Model drift detection (WF6) ensures ML accuracy over time
+- A daily drift check (WF6) is in place; as built it does not yet measure the model (see the model card)
 - LLM log anomaly finder (WF8) catches patterns missed by rule-based detection
 
 ### VLAN 40 Isolation Model
