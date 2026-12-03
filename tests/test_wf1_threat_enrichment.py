@@ -34,6 +34,17 @@ and all of them were firewall or sshd alerts, which name their fields differentl
 the model scored an empty row and every alert came back "benign", in the Discord
 alert, in the TheHive case and in the prompt for the LLM's triage note. WF1 now asks
 the scorer only about an alert that has flow fields and reports the rest as "not scored".
+
+Every rule that reaches WF1's scoring step is level 10 or higher, and a level of 10
+was enough to raise an alert, so the reputation check decided nothing: every scored
+alert opened a case or added a task. A level 12 rule (a threat-intel match) is still
+raised whatever the address's reputation. A level 10 or 11 rule (repeated firewall
+blocks, sshd brute force) is now raised only when the combined score is 0.7 or more.
+
+A reputation lookup that fails (an HTTP error, a rate limit) leaves the score at 0,
+which reads like an address nobody has reported. With the rule above that would
+silently drop a level 10 alert whenever AbuseIPDB is down. The result now says
+whether the reputation is known, and a level 10 or 11 rule is raised when it is not.
 """
 import json
 import re
@@ -579,3 +590,71 @@ def test_wf1_alert_needs_both_flow_addresses_to_be_scored(lab_factory, data):
     result = evaluate(lab, parse(FLOW_ALERT), alert)
 
     assert lab.scored == [] and (result["ml_label"], result["ml_text"]) == ("not scored", NOT_SCORED)
+
+
+# --- which alerts are raised ---
+
+# Rule level and AbuseIPDB score -> raised or not. Level 12 is a threat-intel match. Level 10 is a rule the
+# firewall or sshd has already acted on: repeated blocks, brute force.
+RAISED = {"level 12, unknown address": (12, 0, "true"),
+          "level 12, bad reputation": (12, 85, "true"),
+          "level 13, unknown address": (13, 0, "true"),
+          "level 10, bad reputation": (10, 85, "true"),
+          "level 10, reputation at the bar": (10, 70, "true"),
+          "level 10, reputation just under the bar": (10, 69, "false"),
+          "level 10, unknown address": (10, 0, "false"),
+          "level 11, unknown address": (11, 0, "false"),
+          "level 8, bad reputation": (8, 85, "true"),
+          "level 8, unknown address": (8, 0, "false")}
+
+
+@pytest.mark.parametrize("level, reputation, raised", RAISED.values(), ids=RAISED.keys())
+def test_wf1_level_10_rule_is_raised_only_for_a_bad_reputation(lab_factory, level, reputation, raised):
+    alert = {**ALERT, "rule": {**ALERT["rule"], "level": level}}
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
+    result = evaluate(lab, parse(alert), alert, {**ABUSEIPDB, "abuseConfidenceScore": reputation})
+
+    assert (result["rule_level"], result["abuse_score"], result["should_alert"]) == (level, reputation, raised)
+    assert result["severity"] == (2 if raised == "true" else 1)
+    assert result["reputation_known"] == "true"  # AbuseIPDB answered, also when its answer is 0
+
+
+# What abuseipdb_check hands on when the lookup did not work. The first is what the lab has seen:
+# Cloudflare answering for AbuseIPDB, with a JSON error and no data.
+FAILED_LOOKUPS = {
+    "HTTP 520 from Cloudflare": {"success": True, "status": 520, "url": "https://api.abuseipdb.com/api/v2/check", "headers": {}, "cookies": {},
+                                 "body": {"cloudflare_error": True, "error_code": 520, "error_name": "unknown_error", "detail": "origin error"}},
+    "HTTP 429, rate limited": {"success": True, "status": 429, "body": {"errors": [{"detail": "Daily rate limit of 1000 requests exceeded", "status": 429}]}},
+    "an error page, not JSON": {"success": False, "status": 502, "body": "<html>Bad gateway</html>"},
+    "no answer at all": {"success": False, "reason": "connection timed out"},
+}
+
+
+def evaluate_after_lookup(lab, alert, lookup):
+    """evaluate_score, given exactly what abuseipdb_check handed on."""
+    hosts = [(r'"http://[\d.]+:5002/score"', f'"{lab.url}/score"'),
+             (r'"http://[\d.]+:11434/api/generate",(\s+data=payload\.encode\(\))', rf'"{lab.url}/api/generate",\1'),
+             (r'"http://[\d.]+:11434/api/generate",(\s+data=payload, headers)', rf'"{lab.url}/api/generate",\1')]
+    handed_on = {"action": {"label": "abuseipdb_check"}, "result": json.dumps(lookup)}
+    result, _ = run_node(WF1, "evaluate_score", {}, [upstream("parse_alert", parse(alert)), handed_on],
+                         execution_argument=json.dumps(alert), retime=hosts)
+    return result
+
+
+@pytest.mark.parametrize("lookup", FAILED_LOOKUPS.values(), ids=FAILED_LOOKUPS.keys())
+@pytest.mark.parametrize("level", [10, 11])
+def test_wf1_level_10_rule_is_raised_when_the_reputation_lookup_failed(lab_factory, level, lookup):
+    alert = {**ALERT, "rule": {**ALERT["rule"], "level": level}}
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
+    result = evaluate_after_lookup(lab, alert, lookup)
+
+    assert (result["abuse_score"], result["reputation_known"]) == (0, "false")
+    assert (result["should_alert"], result["should_block"], result["severity"]) == ("true", "false", 2)
+
+
+def test_wf1_failed_lookup_does_not_raise_a_rule_below_level_10(lab_factory):
+    alert = {**ALERT, "rule": {**ALERT["rule"], "level": 8}}
+    lab = lab_factory([("ok", TRIAGE)], search={"/score": SCORE})
+    result = evaluate_after_lookup(lab, alert, FAILED_LOOKUPS["HTTP 520 from Cloudflare"])
+
+    assert (result["reputation_known"], result["should_alert"], result["severity"]) == ("false", "false", 1)
